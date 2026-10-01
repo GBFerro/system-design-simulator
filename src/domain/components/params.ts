@@ -124,6 +124,9 @@ export const PARAM = {
   blockRate: "blockRate",
 } as const;
 
+/** A well-known param key (typos in hand-written params fail the build). */
+export type ParamKey = (typeof PARAM)[keyof typeof PARAM];
+
 /** Upper bound of `instances` everywhere (form, toolbar, context menu). */
 export const MAX_INSTANCES = 1000;
 

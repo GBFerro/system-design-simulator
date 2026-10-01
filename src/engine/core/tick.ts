@@ -47,7 +47,7 @@ import type { SimEdge, SimGraph, SimNode } from "@/domain/graph/compile";
 import { UTILIZATION_CRITICAL, UTILIZATION_WARNING } from "../constants";
 import { resolveConfig } from "../analyze";
 import type { TickEffects } from "../faults/effects";
-import { drainShares, entryShares, withEffects } from "./faultView";
+import { admit, entryShares, lbSplit, pullRate, reaches, withEffects } from "./faultView";
 import { EDGE_ERROR_THRESHOLD } from "../snapshot";
 import { TICK_SEC } from "../traffic/types";
 import type {
@@ -59,17 +59,7 @@ import type {
 } from "../types";
 import { clamp01, hopPercentileMs, station, type StationState } from "./queueing";
 import { mulberry32, samplePoisson, type Rng } from "./rng";
-import {
-  consumerCapacity,
-  forwardEdges,
-  hitRateOf,
-  lbShares,
-  lookupShareOf,
-  maxQueueOf,
-  maxRetriesOf,
-  rateLimit,
-  ruleFactor,
-} from "./routing";
+import { forwardEdges, hitRateOf, maxQueueOf, maxRetriesOf, ruleFactor } from "./routing";
 import { sampleLatency } from "./sampler";
 import { sampleNodesFor, settle, type FlowView, type Settled, type Topology } from "./settle";
 
@@ -257,23 +247,10 @@ export class TickSimulator {
         continue;
       }
 
-      let capacityPerInstance = node.capacityPerInstance;
-      let admitted = arriving;
-      let rejected = 0;
-      if (node.routing === "rate-limiter") {
-        const adm = rateLimit(node, arriving);
-        admitted = adm.admitted;
-        rejected = adm.rejected;
-        capacityPerInstance = Math.min(capacityPerInstance, adm.capacityLimit / node.instances);
-      }
-      // Dead instances still in rotation fail their share fast (no capacity used).
-      const refused = fx && fx.errorRate > 0 ? admitted * fx.errorRate : 0;
-      admitted -= refused;
+      const adm = admit(node, arriving, fx);
+      const { rejected, refused, bypass, capacityPerInstance } = adm;
+      const admitted = adm.station;
       const capacity = node.instances * capacityPerInstance;
-      // A resolver only works on its uncached lookups; cached answers pass straight through.
-      const share = lookupShareOf(node);
-      const bypass = admitted * (1 - share);
-      admitted -= bypass;
 
       let completed: number;
       let overflow = 0;
@@ -309,7 +286,7 @@ export class TickSimulator {
         served: Math.max(0, arriving - dropped),
         dropped,
         completed,
-        stationIn: share < 1 ? admitted : arriving,
+        stationIn: adm.lookupShare < 1 ? admitted : arriving,
         stationOut,
         capacity,
         backlog: state.backlog,
@@ -330,16 +307,11 @@ export class TickSimulator {
         if (gens) for (const g of gens) total += g;
         base.set(e.id, baseLoad);
         load.set(e.id, total);
-        // A severed link: the calls are made (and fail), nothing arrives.
-        if (!edgeFx(e)?.severed) inflow.set(e.target, (inflow.get(e.target) ?? 0) + total);
+        if (reaches(edgeFx(e))) inflow.set(e.target, (inflow.get(e.target) ?? 0) + total);
       };
 
       if (node.routing === "lb") {
-        const targets = edges.map((e) => byId.get(e.target)!);
-        const split = drainShares(
-          lbShares(node, targets, (t) => inflow.get(t) ?? 0),
-          edges.map((e) => edgeFx(e)?.drained === true),
-        );
+        const split = lbSplit(node, edges, byId, (t) => inflow.get(t) ?? 0, effects);
         edges.forEach((e, i) => {
           shares.set(e.id, split[i]);
           push(e, completed * split[i]);
@@ -353,7 +325,7 @@ export class TickSimulator {
         for (const e of edges) {
           const prev = state.lag.get(e.id) ?? 0;
           const pendingMsgs = prev + completed * ruleFactor(e.rule, node, readRatio) * dt;
-          const pull = edgeFx(e)?.severed ? 0 : consumerCapacity(node, byId.get(e.target)!);
+          const pull = pullRate(node, byId.get(e.target)!, edgeFx(e));
           const drained = Math.min(pendingMsgs, pull * dt);
           let next = pendingMsgs - drained;
           if (next > maxQueue) {

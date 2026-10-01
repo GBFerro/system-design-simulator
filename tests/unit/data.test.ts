@@ -3,7 +3,9 @@ import { INTERVIEW_DATA } from "@/data/interviewData";
 import { LEARNING_PATH, PROBLEM_CONCEPTS } from "@/data/learningPath";
 import { PROBLEMS } from "@/data/problems";
 import { SYSTEM_COMPONENTS } from "@/data/components";
+import { defaultParams, sanitizeParams } from "@/domain/components/registry";
 import { compileGraph } from "@/domain/graph/compile";
+import { defaultEdgeRule, sanitizeEdgeRule } from "@/domain/graph/edgeRules";
 import { getFaultType } from "@/engine/faults/catalog";
 import { compileFault } from "@/engine/faults/compile";
 import { resolveDrillStep } from "@/interview/drill";
@@ -50,6 +52,41 @@ describe("reference solutions", () => {
           !edges.some((e) => e.target === n.componentId && e.source !== n.componentId),
       );
       expect(hasEntry, `${id}: no entry node, nothing on the request path is reachable`).toBe(true);
+    }
+  });
+
+  // The loader sanitizes through the schema, which drops an unknown key and
+  // replaces an invalid value with the default: the sizing would be lost silently.
+  it("every sized param and edge rule survives the schema as written", () => {
+    const lost: string[] = [];
+    for (const { id, referenceSolution } of PROBLEMS) {
+      for (const n of referenceSolution.nodes) {
+        const raw = n.params ?? {};
+        const kept = sanitizeParams(n.componentId, { ...defaultParams(n.componentId), ...raw });
+        for (const [k, v] of Object.entries(raw)) {
+          if (kept[k] !== v) lost.push(`${id} · ${n.componentId}.${k}: ${v} → ${kept[k]}`);
+        }
+      }
+      for (const e of referenceSolution.edges) {
+        if (!e.rule) continue;
+        const fallback = defaultEdgeRule(e.source, e.target, "http");
+        const kept = sanitizeEdgeRule({ ...fallback, ...e.rule }, fallback);
+        for (const [k, v] of Object.entries(e.rule)) {
+          const got = kept[k as keyof typeof kept];
+          if (got !== v) lost.push(`${id} · ${e.source} → ${e.target}.rule.${k}: ${v} → ${got}`);
+        }
+      }
+    }
+    expect(lost, "reference values the schema rejects").toEqual([]);
+  });
+
+  it("an SLA scope names a component of the reference solution", () => {
+    for (const { id, requirements, referenceSolution } of PROBLEMS) {
+      if (requirements.slaScope === undefined) continue;
+      expect(
+        referenceSolution.nodes.map((n) => n.componentId),
+        `${id}: slaScope "${requirements.slaScope}"`,
+      ).toContain(requirements.slaScope);
     }
   });
 });

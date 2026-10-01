@@ -8,7 +8,7 @@
  * and tests run them in-thread.
  */
 import type { Edge, Node } from "@xyflow/react";
-import { INTERVIEW_DATA } from "@/data/interviewData";
+import { getInterviewData } from "@/data/interviewData";
 import { getProblemById } from "@/data/problems";
 import { compileGraph, type SimGraph } from "@/domain/graph/compile";
 import type { SteadyUnderFault } from "@/engine/faults/steady";
@@ -17,7 +17,7 @@ import { steadyStateToSnapshot } from "@/engine/snapshot";
 import type { SimConfig, SteadyState } from "@/engine/types";
 import { resolveDrillStep } from "@/interview/drill";
 import { buildReferenceGraph } from "@/lib/loadReference";
-import type { ComponentNodeData } from "@/store/canvasStore";
+import { isComponentNode } from "@/lib/nodeFactory";
 import type { Measurements } from "@/types/scoring";
 import { syncPath } from "./paths";
 import { buildScoringGraph } from "./scorer";
@@ -31,9 +31,6 @@ export interface MeasureApi {
     config: SimConfig,
   ): Promise<SteadyUnderFault> | SteadyUnderFault;
 }
-
-const components = (nodes: readonly Node[]) =>
-  nodes.filter((n) => n.type !== "text") as Node<ComponentNodeData>[];
 
 /** Deepest synchronous path of the problem's reference solution (undefined without one). */
 export function referenceSyncDepth(problemId: string): number | undefined {
@@ -56,7 +53,7 @@ export async function measureDesign(
   drill?: { held: number; total: number },
 ): Promise<Measurements | null> {
   const problem = getProblemById(problemId);
-  if (!problem || components(nodes).length === 0) return null;
+  if (!problem || !nodes.some(isComponentNode)) return null;
   const graph = compileGraph(nodes, edges);
   const { readsPerSec, writesPerSec } = problem.requirements;
   const peakRps = readsPerSec + writesPerSec;
@@ -67,7 +64,7 @@ export async function measureDesign(
     api.analyze(graph, 2 * peakRps, config),
   ]);
 
-  const script = INTERVIEW_DATA.find((d) => d.problemId === problemId);
+  const script = getInterviewData(problemId);
   const snapshot = steadyStateToSnapshot(atPeak, 0, graph);
   // Steps that fall back to the same fault (the design lacks their targets) count once.
   const seen = new Set<string>();

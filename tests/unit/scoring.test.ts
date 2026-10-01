@@ -309,10 +309,56 @@ describe("measured checks without traffic", () => {
   });
 });
 
+/**
+ * Availability of each reference, measured: a baseline, not a target. The
+ * references hold their peak and 2× (≥ 16 below), but most don't survive
+ * their own drill faults unmitigated (a 5× slowdown or a 3× spike against 2×
+ * headroom) — the drill is there for the candidate to mitigate. A change that
+ * moves one of these (engine, fault catalog, drill script, sizing) shows up
+ * here; update the number on purpose, with the reason in the PR.
+ */
+const REFERENCE_AVAILABILITY: Record<string, number> = {
+  "url-shortener": 11,
+  "twitter-feed": 15,
+  "chat-system": 15,
+  "ride-sharing": 15,
+  "video-streaming": 15,
+  "rate-limiter": 6,
+  "notification-system": 15,
+  "typeahead-autocomplete": 11,
+  "web-crawler": 18,
+  "distributed-cache": 13,
+  "payment-system": 15,
+  "ticket-booking": 15,
+  "collaborative-editor": 18,
+  "file-storage": 11,
+  "parking-lot": 15,
+  instagram: 11,
+  "music-streaming": 11,
+  ecommerce: 15,
+  "team-messaging": 15,
+  "metrics-monitoring": 15,
+  netflix: 15,
+  tinder: 15,
+  "google-maps": 11,
+  zoom: 8,
+  "food-delivery": 15,
+  reddit: 18,
+  airbnb: 15,
+  whatsapp: 11,
+  "search-engine": 15,
+  "location-service": 11,
+  tiktok: 15,
+  "message-queue-design": 13,
+  "digital-wallet": 15,
+  "code-editor": 11,
+  "cicd-pipeline": 15,
+};
+
 describe("measured rubric vs the reference solutions (Spec 09)", () => {
   // Each reference, simulated at its own peak, must be a design that holds it.
   it.each(PROBLEMS.map((p) => [p.id, p] as const))(
-    "%s: at least 16/20 in scalability and latency at the reference peak",
+    "%s: at least 16/20 in scalability and latency at the reference peak; availability as baselined",
     async (_id, p) => {
       const { nodes, edges } = buildReferenceGraph(p);
       const m = (await measureDesign(nodes, edges, p.id, inThread))!;
@@ -320,6 +366,9 @@ describe("measured rubric vs the reference solutions (Spec 09)", () => {
       const by = Object.fromEntries(result.categories.map((c) => [c.category, c]));
       expect(by.Scalability.score, by.Scalability.feedback.join(" | ")).toBeGreaterThanOrEqual(16);
       expect(by.Latency.score, by.Latency.feedback.join(" | ")).toBeGreaterThanOrEqual(16);
+      expect(by.Availability.score, by.Availability.feedback.join(" | ")).toBe(
+        REFERENCE_AVAILABILITY[p.id],
+      );
       for (const c of result.categories) expect(c.score, c.category).toBeGreaterThan(0);
     },
   );

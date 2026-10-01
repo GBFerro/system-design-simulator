@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ReactFlowProvider, type Node } from "@xyflow/react";
+import { ReactFlowProvider } from "@xyflow/react";
 import { X } from "lucide-react";
 import { TopBar } from "./top-bar";
 import { SupportFAB } from "./SupportFAB";
@@ -9,7 +9,7 @@ import { Sidebar } from "@/components/sidebar/Sidebar";
 import { RightPanel } from "@/components/panel/RightPanel";
 import { DesignCanvas } from "@/components/canvas/DesignCanvas";
 import { useAppStore } from "@/store/appStore";
-import { isActiveTabReadOnly, useCanvasStore, type ComponentNodeData } from "@/store/canvasStore";
+import { isActiveTabReadOnly, useCanvasStore } from "@/store/canvasStore";
 import { useSimulationStore } from "@/store/simulationStore";
 import { useRuntimeStore } from "@/store/runtimeStore";
 import { scoreDesign } from "@/scoring/scorer";
@@ -17,6 +17,7 @@ import type { Measurements } from "@/types/scoring";
 import { useDrillStore } from "@/store/drillStore";
 import { PROBLEMS } from "@/data/problems";
 import { loadReferenceIntoTab } from "@/lib/loadReference";
+import { isComponentNode } from "@/lib/nodeFactory";
 import { Toast } from "@/components/ui/Toast";
 import { SaveDialog } from "@/components/dialogs/SaveDialog";
 import { LoadDialog } from "@/components/dialogs/LoadDialog";
@@ -177,7 +178,7 @@ export function AppShell() {
   const scoringRef = useRef(false);
   const handleScore = useCallback(() => {
     const { nodes, edges } = useCanvasStore.getState();
-    const componentNodes = nodes.filter((n) => n.type !== "text") as Node<ComponentNodeData>[];
+    const componentNodes = nodes.filter(isComponentNode);
 
     if (componentNodes.length === 0) {
       useAppStore.getState().showToast("No components to score", "info");
