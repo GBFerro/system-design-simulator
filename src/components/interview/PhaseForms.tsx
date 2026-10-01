@@ -2,10 +2,11 @@
 
 import { useId, useState } from "react";
 import { Plus, X } from "lucide-react";
-import { INTERVIEW_DATA, type ProblemInterviewData } from "@/data/interviewData";
+import { getInterviewData, type ProblemInterviewData } from "@/data/interviewData";
 import type { Problem } from "@/types/problem";
 import {
   effectivePeak,
+  parseQuantity,
   type EstimateField,
   type HttpMethod,
   type StoreKind,
@@ -20,7 +21,7 @@ import { formatRps } from "@/components/traffic/format";
  * reference. Free text is kept but never graded.
  */
 export function PhaseForm({ phase, problem }: { phase: number; problem: Problem }) {
-  const data = INTERVIEW_DATA.find((d) => d.problemId === problem.id);
+  const data = getInterviewData(problem.id);
   if (!data) return null;
   if (phase === 0) return <RequirementsForm data={data} />;
   if (phase === 1) return <EstimationForm problem={problem} data={data} />;
@@ -100,15 +101,6 @@ function RequirementsForm({ data }: { data: ProblemInterviewData }) {
 }
 
 /* ---------- phase 2 ---------- */
-
-/** "1.5M" → 1_500_000, "20k" → 20_000, "3,000" → 3000; undefined when not a number. */
-export function parseQuantity(text: string): number | undefined {
-  const m = /^\s*([\d.,]+)\s*([kmbt]?)\s*$/i.exec(text);
-  if (!m) return undefined;
-  const scale = { "": 1, k: 1e3, m: 1e6, b: 1e9, t: 1e12 }[m[2].toLowerCase() as "" | "k"];
-  const v = Number(m[1].replace(/,/g, "")) * scale;
-  return Number.isFinite(v) && v > 0 ? v : undefined;
-}
 
 const ESTIMATE_FIELDS: { field: EstimateField; label: string; unit: string }[] = [
   { field: "dau", label: "Daily active users", unit: "users" },

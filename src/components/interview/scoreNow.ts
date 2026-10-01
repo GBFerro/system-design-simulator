@@ -3,13 +3,13 @@
  * the end of an interview both go through here. The measuring code and the
  * engine load on demand; the analyses run in the engine worker.
  */
-import type { Node } from "@xyflow/react";
 import { getProblemById } from "@/data/problems";
 import { effectivePeak } from "@/interview/checks";
 import { scoreDesign } from "@/scoring/scorer";
 import { useAppStore } from "@/store/appStore";
-import { useCanvasStore, type ComponentNodeData } from "@/store/canvasStore";
-import { useDrillStore } from "@/store/drillStore";
+import { isComponentNode } from "@/lib/nodeFactory";
+import { useCanvasStore } from "@/store/canvasStore";
+import { finishedDrillSteps, useDrillStore } from "@/store/drillStore";
 import { useInterviewStore } from "@/store/interviewStore";
 import type { Measurements, ScoreResult } from "@/types/scoring";
 
@@ -22,10 +22,8 @@ function interviewPeak(problemId: string): number | undefined {
 
 /** A finished interview drill for this problem: faults whose SLO held. */
 export function finishedDrill(problemId: string): { held: number; total: number } | undefined {
-  const d = useDrillStore.getState();
-  if (d.status !== "done" || d.problemId !== problemId) return undefined;
-  const scored = d.steps.filter((s) => s.result);
-  if (scored.length === 0) return undefined;
+  const scored = finishedDrillSteps(useDrillStore.getState(), problemId);
+  if (!scored) return undefined;
   return { held: scored.filter((s) => s.result!.mitigated).length, total: scored.length };
 }
 
@@ -39,7 +37,7 @@ export async function measureAndScore(): Promise<{
   measured: boolean;
 } | null> {
   const { nodes, edges } = useCanvasStore.getState();
-  const components = nodes.filter((n) => n.type !== "text") as Node<ComponentNodeData>[];
+  const components = nodes.filter(isComponentNode);
   if (components.length === 0) return null;
   const problemId = useAppStore.getState().selectedProblemId;
 

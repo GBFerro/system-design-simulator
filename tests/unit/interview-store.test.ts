@@ -3,6 +3,15 @@ import { EMPTY_ANSWERS, useInterviewStore } from "@/store/interviewStore";
 
 const st = () => useInterviewStore.getState();
 
+describe("interviewStore rehydration", () => {
+  it("fills answer fields a persisted state doesn't have with their defaults", () => {
+    const { merge } = useInterviewStore.persist.getOptions();
+    const merged = merge!({ mode: "interview", answers: { requirements: ["r1"] } }, st());
+    expect(merged.mode).toBe("interview");
+    expect(merged.answers).toEqual({ ...EMPTY_ANSWERS, requirements: ["r1"] });
+  });
+});
+
 describe("interviewStore (Spec 09)", () => {
   beforeEach(() => {
     vi.useFakeTimers();

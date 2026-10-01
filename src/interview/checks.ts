@@ -73,8 +73,22 @@ export interface EstimateCheck {
 export function parseDau(users: string): number | undefined {
   const m = /([\d.]+)\s*([KMB])\+?\s*DAU/i.exec(users);
   if (!m) return undefined;
-  const scale = { K: 1e3, M: 1e6, B: 1e9 }[m[2].toUpperCase() as "K" | "M" | "B"];
-  const v = Number(m[1]) * scale;
+  const v = Number(m[1]) * scaleOf(m[2]);
+  return Number.isFinite(v) && v > 0 ? v : undefined;
+}
+
+/** Suffixes for both the problems' "100M DAU" and the candidate's estimates (any case). */
+const SCALE: Readonly<Record<string, number>> = { "": 1, k: 1e3, m: 1e6, b: 1e9, t: 1e12 };
+const scaleOf = (suffix: string) => SCALE[suffix.toLowerCase()] ?? NaN;
+
+/**
+ * A typed estimate: "1.5M" → 1_500_000, "20k" → 20_000, "3,000" → 3000;
+ * undefined when not a positive number.
+ */
+export function parseQuantity(text: string): number | undefined {
+  const m = /^\s*([\d.,]+)\s*([kmbt]?)\s*$/i.exec(text);
+  if (!m) return undefined;
+  const v = Number(m[1].replace(/,/g, "")) * scaleOf(m[2]);
   return Number.isFinite(v) && v > 0 ? v : undefined;
 }
 

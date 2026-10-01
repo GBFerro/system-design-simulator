@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { INTERVIEW_DATA } from "@/data/interviewData";
 import { PROBLEMS } from "@/data/problems";
 import { buildReport } from "@/interview/report";
+import { REPORT_VERSION, currentAttempts } from "@/store/reportStore";
 import { scoreDesign } from "@/scoring/scorer";
 import { EMPTY_ANSWERS } from "@/store/interviewStore";
 
@@ -11,6 +12,15 @@ const phases = [
   { name: "Requirements", targetMinutes: 5 },
   { name: "Estimation", targetMinutes: 5 },
 ];
+
+describe("attempt history", () => {
+  it("reads only reports of the current shape version", () => {
+    const ok = { v: REPORT_VERSION, id: "a" };
+    expect(currentAttempts([ok, { id: "old" }, { v: REPORT_VERSION + 1 }, null, 3])).toEqual([ok]);
+    expect(currentAttempts(undefined)).toEqual([]);
+    expect(currentAttempts({ v: REPORT_VERSION })).toEqual([]);
+  });
+});
 
 describe("buildReport (Spec 09)", () => {
   it("grades every phase answer, adds the process score and is JSON-safe", () => {

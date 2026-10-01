@@ -302,6 +302,21 @@ export const useInterviewStore = create<InterviewState>()(
       storage: createJSONStorage(() => safeLocalStorage),
       // Additive fields only (answers, phaseSeconds): old state merges over the defaults.
       migrate: passThroughMigration,
+      // zustand's default merge is shallow: a persisted `answers` would replace
+      // EMPTY_ANSWERS whole, and a field added to InterviewAnswers later would be
+      // undefined after a refresh mid-interview. Merge it one level deeper.
+      merge: (persisted, current) => {
+        const p = (persisted ?? {}) as Partial<InterviewState>;
+        return {
+          ...current,
+          ...p,
+          answers: {
+            ...EMPTY_ANSWERS,
+            ...p.answers,
+            estimates: { ...EMPTY_ANSWERS.estimates, ...p.answers?.estimates },
+          },
+        };
+      },
       partialize: (state) => ({
         mode: state.mode,
         currentPhase: state.currentPhase,

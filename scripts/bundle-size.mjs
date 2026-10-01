@@ -17,9 +17,24 @@ const MAX_GROWTH = 0.15;
 const LAZY_ONLY = [
   { marker: "systemforge-engine", what: "The engine worker client (src/engine/client.ts)" },
   { marker: "Engine.analyze() called before load()", what: "The engine (src/engine/engine.ts)" },
+  // Also what keeps scoring/measure.ts out (it has no literal of its own; it imports this).
   {
     marker: "An instance of one of your busiest tiers just died",
     what: "Interview data (src/data/interviewData.ts)",
+  },
+  { marker: "Drill reaction time", what: "Interview checks (src/interview/checks.ts)" },
+  {
+    marker: "Measuring the design failed",
+    what: "Measure + score (src/components/interview/scoreNow.ts)",
+  },
+  {
+    marker: "This problem has no interview script",
+    what: "Finish interview (src/components/interview/finishInterview.ts)",
+  },
+  { marker: "e.g. 20k, 1.5M", what: "Phase forms (src/components/interview/PhaseForms.tsx)" },
+  {
+    marker: "Compare with the reference",
+    what: "Report dialog (src/components/interview/ReportDialog.tsx)",
   },
 ];
 const root = process.cwd();

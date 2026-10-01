@@ -33,7 +33,6 @@ import { PaletteDndProvider } from "@/components/canvas/PaletteDnd";
 import { OPEN_PROPERTIES_EVENT, isTypingTarget } from "@/components/canvas/canvasEvents";
 import { rehydrateAllStores } from "@/store/hydration";
 import { togglePlayback } from "@/components/traffic/simActions";
-import { measureAndScore } from "@/components/interview/scoreNow";
 import { useReportStore } from "@/store/reportStore";
 import dynamic from "next/dynamic";
 
@@ -185,6 +184,8 @@ export function AppShell() {
     // The rubric is measured (Spec 09): simulate the design, then score it.
     void (async () => {
       try {
+        // Lazy: scoreNow pulls the interview checks (and the measuring code after it).
+        const { measureAndScore } = await import("@/components/interview/scoreNow");
         const scored = await measureAndScore();
         if (!scored) return;
         if (!scored.measured) {

@@ -4,12 +4,12 @@
  * attempt to the history (IndexedDB) and open the report. Loaded on demand
  * from the interview bar.
  */
-import { INTERVIEW_DATA } from "@/data/interviewData";
+import { getInterviewData } from "@/data/interviewData";
 import { getProblemById } from "@/data/problems";
 import { buildReport, type DrillSummaryStep } from "@/interview/report";
 import { scoreDesign } from "@/scoring/scorer";
 import { useAppStore } from "@/store/appStore";
-import { useDrillStore } from "@/store/drillStore";
+import { finishedDrillSteps, useDrillStore } from "@/store/drillStore";
 import { useInterviewStore } from "@/store/interviewStore";
 import { saveAttempt, useReportStore } from "@/store/reportStore";
 import { useSimulationStore } from "@/store/simulationStore";
@@ -17,11 +17,8 @@ import { measureAndScore } from "./scoreNow";
 import { stopDrill } from "./drillDriver";
 
 function drillSummary(problemId: string): DrillSummaryStep[] | undefined {
-  const d = useDrillStore.getState();
-  if (d.problemId !== problemId) return undefined;
-  const steps = d.steps.filter((s) => s.result);
-  if (steps.length === 0) return undefined;
-  return steps.map((s) => {
+  const steps = finishedDrillSteps(useDrillStore.getState(), problemId);
+  return steps?.map((s) => {
     const r = s.result!;
     return {
       label: s.label ?? "Fault",
@@ -36,7 +33,7 @@ export async function finishInterview(): Promise<void> {
   const interview = useInterviewStore.getState();
   const problemId = useAppStore.getState().selectedProblemId;
   const problem = getProblemById(problemId);
-  const data = INTERVIEW_DATA.find((d) => d.problemId === problemId);
+  const data = getInterviewData(problemId);
   const toast = useAppStore.getState().showToast;
   if (!problem || !data) {
     toast("This problem has no interview script; ending without a report", "info");

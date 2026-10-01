@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { loadReference, openApp, startInterview } from "./helpers";
 
 // Spec 09: a whole interview on URL Shortener — answer phases 1–4, run the
 // failure drill at 20× (~12 s of wall time), finish, and read the report
@@ -9,13 +10,9 @@ test("full interview: phase answers, drill, report and attempt history", async (
   const errors: string[] = [];
   page.on("pageerror", (err) => errors.push(err.message));
 
-  await page.goto("/");
-  await expect(page.locator(".react-flow")).toBeVisible();
-  await page.getByTitle("Load reference solution").click();
-  await expect(page.locator(".react-flow__node").first()).toBeVisible();
-
-  await page.getByTitle("Start a guided interview practice").click();
-  await page.getByRole("button", { name: "Start Interview" }).click();
+  await openApp(page);
+  await loadReference(page);
+  await startInterview(page);
 
   // Phase 1: pick requirements.
   const requirements = page.getByTestId("requirements-form");
@@ -78,8 +75,7 @@ test("full interview: phase answers, drill, report and attempt history", async (
   await expect(page.getByTitle("Finish the interview and see the report")).toBeHidden();
 
   // A second attempt joins the history (IndexedDB), newest first.
-  await page.getByTitle("Start a guided interview practice").click();
-  await page.getByRole("button", { name: "Start Interview" }).click();
+  await startInterview(page);
   await page.getByTitle("Finish the interview and see the report").click();
   await expect(report).toBeVisible({ timeout: 30_000 });
   await expect(report.getByTestId("report-history").locator("tbody tr")).toHaveCount(2);

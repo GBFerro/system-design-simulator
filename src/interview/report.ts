@@ -18,6 +18,7 @@ import {
   type RequirementsCheck,
 } from "./checks";
 import type { InterviewAnswers } from "@/store/interviewStore";
+import { REPORT_VERSION } from "@/store/reportStore";
 
 export interface DrillSummaryStep {
   label: string;
@@ -29,6 +30,7 @@ export interface DrillSummaryStep {
 }
 
 export interface InterviewReport {
+  v: typeof REPORT_VERSION;
   id: string;
   problemId: string;
   problemTitle: string;
@@ -92,6 +94,7 @@ export function buildReport(input: ReportInput): InterviewReport {
   });
 
   return {
+    v: REPORT_VERSION,
     id: `${problem.id}-${input.now.getTime()}`,
     problemId: problem.id,
     problemTitle: problem.title,

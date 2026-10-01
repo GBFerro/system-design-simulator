@@ -33,6 +33,19 @@ describe("persisted stores", () => {
     expect(persisted).toEqual(Object.keys(STORES).sort());
   });
 
+  // Data kept with createDurableKV (no persist middleware, so no version of
+  // its own) must carry a shape version and check it when reading.
+  it("every store file that calls createDurableKV() versions what it stores", () => {
+    const dir = fileURLToPath(new URL("../../src/store/", import.meta.url));
+    const unversioned = readdirSync(dir)
+      .filter((f) => f.endsWith(".ts") && f !== "durableStorage.ts")
+      .filter((f) => {
+        const src = readFileSync(dir + f, "utf8");
+        return /\bcreateDurableKV\(/.test(src) && !/\b[A-Z_]+_VERSION\b/.test(src);
+      });
+    expect(unversioned).toEqual([]);
+  });
+
   it.each(Object.entries(STORES))("%s uses STORE_VERSION, skipHydration and a migrate", (_f, s) => {
     const options = s.persist.getOptions();
     expect(options.version).toBe(STORE_VERSION);

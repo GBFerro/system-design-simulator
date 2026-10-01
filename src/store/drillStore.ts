@@ -75,6 +75,20 @@ const initial = {
   abortReason: undefined,
 };
 
+/**
+ * The scored steps of a finished drill of this problem, else undefined. The
+ * one rule for both readers: the Score (they replace the steady-state fault
+ * check) and the interview report — so they never disagree about a run.
+ */
+export function finishedDrillSteps(
+  s: Pick<DrillState, "status" | "problemId" | "steps">,
+  problemId: string,
+): DrillStepState[] | undefined {
+  if (s.status !== "done" || s.problemId !== problemId) return undefined;
+  const scored = s.steps.filter((x) => x.result);
+  return scored.length > 0 ? scored : undefined;
+}
+
 export const useDrillStore = create<DrillState>((set, get) => ({
   ...initial,
 

@@ -9,6 +9,7 @@ import {
   resolveDrillStep,
   type DrillSlo,
 } from "@/interview/drill";
+import { finishedDrillSteps, type DrillStepState } from "@/store/drillStore";
 import { comp, wire } from "./engineFixtures";
 
 const data = {
@@ -247,5 +248,23 @@ describe("nextDrillAction (step state machine)", () => {
   it("injecting, done and skipped steps wait (the driver moves on by itself)", () => {
     for (const phase of ["injecting", "done", "skipped"] as const)
       expect(nextDrillAction({ phase, at: 0, endT: 0 }, 1e6, undefined).kind).toBe("wait");
+  });
+});
+
+describe("finishedDrillSteps (one rule for the Score and the report)", () => {
+  const result = { mitigated: true } as DrillStepState["result"];
+  const steps: DrillStepState[] = [
+    { phase: "done", at: 0, answerText: "", result },
+    { phase: "skipped", at: 0, answerText: "" },
+  ];
+
+  it("returns the scored steps of a finished drill of this problem only", () => {
+    expect(finishedDrillSteps({ status: "done", problemId: "p", steps }, "p")).toEqual([steps[0]]);
+    expect(finishedDrillSteps({ status: "done", problemId: "p", steps }, "q")).toBeUndefined();
+    for (const status of ["idle", "running", "aborted"] as const)
+      expect(finishedDrillSteps({ status, problemId: "p", steps }, "p"), status).toBeUndefined();
+    expect(
+      finishedDrillSteps({ status: "done", problemId: "p", steps: [steps[1]] }, "p"),
+    ).toBeUndefined();
   });
 });

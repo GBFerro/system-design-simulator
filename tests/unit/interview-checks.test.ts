@@ -10,6 +10,7 @@ import {
   normalizeEntity,
   normalizePath,
   parseDau,
+  parseQuantity,
   processScore,
 } from "@/interview/checks";
 
@@ -41,6 +42,20 @@ describe("estimation", () => {
     expect(parseDau("200M+ active users, ~5M DAU")).toBe(5e6);
     expect(parseDau("500M+ DAU, ~8.5B searches/day")).toBe(500e6);
     expect(parseDau("3B MAU")).toBeUndefined();
+  });
+
+  it("parses the candidate's typed estimates (what the estimate grade reads)", () => {
+    expect(parseQuantity("1.5M")).toBe(1.5e6);
+    expect(parseQuantity(" 20k ")).toBe(20e3);
+    expect(parseQuantity("3,000")).toBe(3000);
+    expect(parseQuantity("2B")).toBe(2e9);
+    expect(parseQuantity("1t")).toBe(1e12);
+    expect(parseQuantity("500")).toBe(500);
+    expect(parseQuantity("")).toBeUndefined();
+    expect(parseQuantity("0")).toBeUndefined();
+    expect(parseQuantity("-5")).toBeUndefined();
+    expect(parseQuantity("1.2.3")).toBeUndefined();
+    expect(parseQuantity("10 GB")).toBeUndefined();
     expect(parseDau("N/A (infrastructure)")).toBeUndefined();
   });
 
