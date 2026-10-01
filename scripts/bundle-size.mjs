@@ -17,6 +17,10 @@ const MAX_GROWTH = 0.15;
 const LAZY_ONLY = [
   { marker: "systemforge-engine", what: "The engine worker client (src/engine/client.ts)" },
   { marker: "Engine.analyze() called before load()", what: "The engine (src/engine/engine.ts)" },
+  {
+    marker: "An instance of one of your busiest tiers just died",
+    what: "Interview data (src/data/interviewData.ts)",
+  },
 ];
 const root = process.cwd();
 const htmlPath = join(root, ".next/server/app/index.html");

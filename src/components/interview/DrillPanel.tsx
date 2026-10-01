@@ -11,7 +11,7 @@ import {
   RotateCcw,
   TriangleAlert,
 } from "lucide-react";
-import { INTERVIEW_DATA } from "@/data/interviewData";
+import { getInterviewData } from "@/data/interviewData";
 import type { Problem } from "@/types/problem";
 import { breaches } from "@/interview/drill";
 import { useDrillStore, type DrillStepState } from "@/store/drillStore";
@@ -33,7 +33,7 @@ export function DrillPanel({ problem }: { problem: Problem | undefined }) {
   const drillProblem = useDrillStore((s) => s.problemId);
   const steps = useDrillStore((s) => s.steps);
   const abortReason = useDrillStore((s) => s.abortReason);
-  const data = problem ? INTERVIEW_DATA.find((d) => d.problemId === problem.id) : undefined;
+  const data = problem ? getInterviewData(problem.id) : undefined;
   if (!problem || !data) return null;
 
   const peak = problem.requirements.readsPerSec + problem.requirements.writesPerSec;

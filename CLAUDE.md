@@ -19,7 +19,8 @@ npm run typecheck    # tsc --noEmit
 npm test             # vitest (tests/unit)
 npm run test:e2e     # playwright (tests/e2e); starts `next dev` on :3100 unless one runs there. Next 16 allows ONE
                      # dev server per directory: with `npm run dev` open on :3000, use `E2E_PORT=3000 npm run test:e2e`
-npm run bundle:check # after build: initial JS of / vs bundle-baseline.json (max +15%); fails if the lazy engine client leaks in
+npm run bundle:check # after build: initial JS of / vs bundle-baseline.json (max +15%); fails if a lazy module leaks in
+                     # (LAZY_ONLY in scripts/bundle-size.mjs: add a marker for every module you load with import())
 ```
 
 CI (Node 22) runs lint, typecheck, unit tests, build, bundle check and E2E on every PR. Unit tests cover pure logic (scoring, engine, traffic patterns, persistence, store actions); editor behavior goes in Playwright. Still exercise UI changes in the browser. Bundle budget: the PR that closes a roadmap phase (Fase 0–6 in `docs/00-visao-geral.md`) re-baselines `bundle-baseline.json` (`node scripts/bundle-size.mjs --update`) and justifies the growth in its description; between phase ends the +15% limit applies against the current baseline, and the baseline is not updated.
@@ -83,7 +84,9 @@ src/
 tests/
   unit/           vitest (pure logic: scoring, engine, traffic patterns, persistence, store actions;
                   claude-map checks this map against src/)
-  e2e/            playwright specs, one per feature area (see tests/e2e/)
+  e2e/            playwright specs, one per feature area (see tests/e2e/); shared steps in helpers.ts
+                  (open, load reference, connect, start interview); click like a user, never dispatchEvent
+                  (e2e-hygiene.test.ts)
 scripts/          bundle-size.mjs (initial-JS budget vs bundle-baseline.json)
 ```
 
