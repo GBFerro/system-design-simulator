@@ -3,6 +3,13 @@ import type { SystemComponent } from "@/types/component";
 import type { ComponentNodeData } from "@/store/canvasStore";
 import { defaultParams } from "@/domain/components/registry";
 
+/** A component node (not a text note): use with `filter` instead of casting. */
+export function isComponentNode(n: Node): n is Node<ComponentNodeData> {
+  return (
+    n.type !== "text" && typeof (n.data as { componentId?: unknown })?.componentId === "string"
+  );
+}
+
 /** crypto.randomUUID is unavailable on non-secure (http) origins, e.g. a phone on the LAN. */
 export function randomId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {

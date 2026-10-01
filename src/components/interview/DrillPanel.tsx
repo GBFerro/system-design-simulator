@@ -11,7 +11,7 @@ import {
   RotateCcw,
   TriangleAlert,
 } from "lucide-react";
-import { INTERVIEW_DATA } from "@/data/interviewData";
+import { getInterviewData } from "@/data/interviewData";
 import type { Problem } from "@/types/problem";
 import { breaches } from "@/interview/drill";
 import { effectivePeak } from "@/interview/checks";
@@ -36,7 +36,7 @@ export function DrillPanel({ problem }: { problem: Problem | undefined }) {
   const steps = useDrillStore((s) => s.steps);
   const abortReason = useDrillStore((s) => s.abortReason);
   const estimates = useInterviewStore((s) => s.answers.estimates);
-  const data = problem ? INTERVIEW_DATA.find((d) => d.problemId === problem.id) : undefined;
+  const data = problem ? getInterviewData(problem.id) : undefined;
   if (!problem || !data) return null;
 
   // Same load the drill runs at: the estimated peak, within 2× of the reference.

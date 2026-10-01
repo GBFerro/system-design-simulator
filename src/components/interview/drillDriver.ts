@@ -5,7 +5,7 @@
  * heals, watches the recovery, and scores the step. Subscriptions live here,
  * not in a component, so the drill keeps going while panels unmount.
  */
-import { INTERVIEW_DATA } from "@/data/interviewData";
+import { getInterviewData } from "@/data/interviewData";
 import { getProblemById } from "@/data/problems";
 import { compileGraph } from "@/domain/graph/compile";
 import type { TickSnapshot } from "@/engine/types";
@@ -46,7 +46,7 @@ function stopWatching(): void {
 /** Start (or restart) the drill for a problem: fresh run, its peak load, first fault after the warm-up. */
 export async function startDrill(problemId: string): Promise<void> {
   const problem = getProblemById(problemId);
-  const data = INTERVIEW_DATA.find((d) => d.problemId === problemId);
+  const data = getInterviewData(problemId);
   if (!problem || !data) return;
   stopWatching();
   resetSimulation();
@@ -141,14 +141,10 @@ async function tick(): Promise<void> {
 
 async function injectStep(i: number, problemId: string): Promise<void> {
   const d = useDrillStore.getState();
-  const data = INTERVIEW_DATA.find((x) => x.problemId === problemId)!;
+  const data = getInterviewData(problemId);
   const { nodes, edges } = useCanvasStore.getState();
-  const resolved = resolveDrillStep(
-    data.drill[i],
-    data,
-    compileGraph(nodes, edges),
-    getLatestSnapshot(),
-  );
+  const resolved =
+    data && resolveDrillStep(data.drill[i], data, compileGraph(nodes, edges), getLatestSnapshot());
   const t = useRuntimeStore.getState().simTimeSec;
   if (!resolved) {
     d.updateStep(i, { phase: "skipped" });

@@ -14,6 +14,7 @@ import { useSimulationStore } from "@/store/simulationStore";
 import { useRuntimeStore } from "@/store/runtimeStore";
 import { PROBLEMS } from "@/data/problems";
 import { loadReferenceIntoTab } from "@/lib/loadReference";
+import { isComponentNode } from "@/lib/nodeFactory";
 import { Toast } from "@/components/ui/Toast";
 import { SaveDialog } from "@/components/dialogs/SaveDialog";
 import { LoadDialog } from "@/components/dialogs/LoadDialog";
@@ -174,7 +175,7 @@ export function AppShell() {
 
   const scoringRef = useRef(false);
   const handleScore = useCallback(() => {
-    if (!useCanvasStore.getState().nodes.some((n) => n.type !== "text")) {
+    if (!useCanvasStore.getState().nodes.some(isComponentNode)) {
       useAppStore.getState().showToast("No components to score", "info");
       return;
     }

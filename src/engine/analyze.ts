@@ -29,19 +29,15 @@ import { DEFAULT_SEED, mulberry32 } from "./core/rng";
 import {
   DEFAULT_READ_RATIO,
   availabilityOf,
-  consumerCapacity,
   forwardEdges,
-  lbShares,
-  lookupShareOf,
   maxQueueOf,
   maxRetriesOf,
   paramNumber,
-  rateLimit,
   ruleFactor,
 } from "./core/routing";
 import { sampleLatency } from "./core/sampler";
 import { sampleNodesFor, settle, type Topology } from "./core/settle";
-import { drainShares, entryShares, withEffects } from "./core/faultView";
+import { admit, entryShares, lbSplit, pullRate, reaches, withEffects } from "./core/faultView";
 import type { TickEffects } from "./faults/effects";
 import type { EdgeSteadyState, NodeSteadyState, SimConfig, SteadyState } from "./types";
 import type { NodeStatus } from "@/types/simulation";
@@ -209,23 +205,10 @@ export function analyze(
         }
         continue;
       }
-      let capacityPerInstance = node.capacityPerInstance;
-      let admitted = offered;
-      let rejected = 0;
-
-      if (node.routing === "rate-limiter") {
-        const adm = rateLimit(node, offered);
-        admitted = adm.admitted;
-        rejected = adm.rejected;
-        capacityPerInstance = Math.min(capacityPerInstance, adm.capacityLimit / node.instances);
-      }
-      // Dead instances still in rotation fail their share (fault, Spec 08).
-      if (fx && fx.errorRate > 0) admitted -= admitted * fx.errorRate;
-      // A resolver only works on its uncached lookups; cached answers pass straight through.
-      const bypass = admitted * (1 - lookupShareOf(node));
+      const { station: lambda, rejected, bypass, capacityPerInstance } = admit(node, offered, fx);
 
       const st = station({
-        lambda: admitted - bypass,
+        lambda,
         instances: node.instances,
         capacityPerInstance,
         serviceTimeMs: node.serviceTimeMs,
@@ -251,16 +234,11 @@ export function analyze(
         const amplified = baseLoad * retryAmplification(failure.get(e.id) ?? 0, retries);
         base.set(e.id, baseLoad);
         load.set(e.id, amplified);
-        // A severed link: the calls are made (and fail), nothing arrives.
-        if (!edgeFx(e)?.severed) inflow.set(e.target, (inflow.get(e.target) ?? 0) + amplified);
+        if (reaches(edgeFx(e))) inflow.set(e.target, (inflow.get(e.target) ?? 0) + amplified);
       };
 
       if (node.routing === "lb") {
-        const targets = edges.map((e) => byId.get(e.target)!);
-        const lb = drainShares(
-          lbShares(node, targets, (t) => inflow.get(t) ?? 0),
-          edges.map((e) => edgeFx(e)?.drained === true),
-        );
+        const lb = lbSplit(node, edges, byId, (t) => inflow.get(t) ?? 0, effects);
         edges.forEach((e, i) => {
           shares.set(e.id, lb[i]);
           push(e, served * lb[i]);
@@ -271,7 +249,7 @@ export function analyze(
         let lag = 0;
         for (const e of edges) {
           const demand = served * ruleFactor(e.rule, node, cfg.readRatio);
-          const pull = edgeFx(e)?.severed ? 0 : consumerCapacity(node, byId.get(e.target)!);
+          const pull = pullRate(node, byId.get(e.target)!, edgeFx(e));
           const drained = Math.min(demand, pull);
           lag += demand - drained;
           push(e, drained);

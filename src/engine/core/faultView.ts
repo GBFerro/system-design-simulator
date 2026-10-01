@@ -6,14 +6,17 @@
  * availability when down; faulted edges get extra latency and loss (a
  * severed edge loses every call). Unaffected entries are shared as is.
  *
- * What a topology can't express — a node that is down, a severed edge
- * (nothing arrives), a drained LB edge, the traffic multipliers — the
- * callers apply in their propagation, with `drainShares`/`entryShares`.
+ * What a topology can't express — a node that is down, its dead instances
+ * still in rotation, a severed edge (nothing arrives), a drained LB edge, the
+ * traffic multipliers — both propagations apply through the helpers below
+ * (`admit`, `reaches`, `pullRate`, `lbSplit`, `entryShares`), so a fault
+ * means the same thing in Simulate/Score and in Play.
  */
 import { PARAM } from "@/domain/components/params";
-import type { SimEdge } from "@/domain/graph/compile";
-import type { TickEffects } from "../faults/effects";
+import type { SimEdge, SimNode } from "@/domain/graph/compile";
+import type { EdgeEffect, NodeEffect, TickEffects } from "../faults/effects";
 import { clamp01 } from "./queueing";
+import { consumerCapacity, lbShares, lookupShareOf, rateLimit } from "./routing";
 import type { Topology } from "./settle";
 
 /** A stopped node keeps this share of its capacity (keeps the station math finite). */
@@ -59,6 +62,74 @@ export function withEffects(topo: Topology, effects: TickEffects | null): Topolo
     );
   }
   return { ...topo, byId, out };
+}
+
+/** What a node takes in from what reaches it (shared by `analyze()` and the tick). */
+export interface Admission {
+  /** Into the station: after the rate limiter, refused calls and the resolver's cached answers. */
+  station: number;
+  /** Over a rate limiter's limit. */
+  rejected: number;
+  /** Failed fast by dead instances still in rotation (fault): no capacity used. */
+  refused: number;
+  /** A resolver's cached answers: they pass straight through, off the station. */
+  bypass: number;
+  /** Share of admitted requests that load the station (1 except for resolvers). */
+  lookupShare: number;
+  /** Per-instance capacity after the rate limiter's queue mode. */
+  capacityPerInstance: number;
+}
+
+export function admit(node: SimNode, offered: number, fx: NodeEffect | undefined): Admission {
+  let capacityPerInstance = node.capacityPerInstance;
+  let admitted = offered;
+  let rejected = 0;
+  if (node.routing === "rate-limiter") {
+    const adm = rateLimit(node, offered);
+    admitted = adm.admitted;
+    rejected = adm.rejected;
+    capacityPerInstance = Math.min(capacityPerInstance, adm.capacityLimit / node.instances);
+  }
+  const refused = fx && fx.errorRate > 0 ? admitted * fx.errorRate : 0;
+  admitted -= refused;
+  const lookupShare = lookupShareOf(node);
+  const bypass = admitted * (1 - lookupShare);
+  return {
+    station: admitted - bypass,
+    rejected,
+    refused,
+    bypass,
+    lookupShare,
+    capacityPerInstance,
+  };
+}
+
+/** Whether calls on an edge arrive (a severed link: they are made, and fail). */
+export function reaches(fx: EdgeEffect | undefined): boolean {
+  return !fx?.severed;
+}
+
+/** How fast a queue's consumer edge can pull (nothing over a severed link). */
+export function pullRate(queue: SimNode, target: SimNode, fx: EdgeEffect | undefined): number {
+  return reaches(fx) ? consumerCapacity(queue, target) : 0;
+}
+
+/** An LB's split over its edges, drained (out-of-rotation) targets removed. */
+export function lbSplit(
+  node: SimNode,
+  edges: readonly SimEdge[],
+  byId: ReadonlyMap<string, SimNode>,
+  loadSoFar: (id: string) => number,
+  effects: TickEffects | null,
+): number[] {
+  return drainShares(
+    lbShares(
+      node,
+      edges.map((e) => byId.get(e.target)!),
+      loadSoFar,
+    ),
+    edges.map((e) => effects?.edges.get(e.id)?.drained === true),
+  );
 }
 
 /**

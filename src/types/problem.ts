@@ -1,4 +1,5 @@
-import type { EdgeRule, Params } from "@/domain/components/types";
+import type { ParamKey } from "@/domain/components/params";
+import type { EdgeRule, ParamValue } from "@/domain/components/types";
 
 export interface ProblemRequirements {
   readsPerSec: number;
@@ -20,8 +21,17 @@ export interface ProblemHint {
 }
 
 export interface ReferenceSolution {
-  /** `params` override the schema defaults (sized so the reference holds its peak, Spec 09). */
-  nodes: Array<{ componentId: string; x: number; y: number; params?: Params }>;
+  /**
+   * `params` override the schema defaults (sized so the reference holds its
+   * peak, Spec 09). Keys are `PARAM` keys; data.test checks the schema keeps
+   * every value (an out-of-range one would silently fall back to the default).
+   */
+  nodes: Array<{
+    componentId: string;
+    x: number;
+    y: number;
+    params?: Partial<Record<ParamKey, ParamValue>>;
+  }>;
   /** `async`/`rule` override the connect defaults (e.g. metrics shipped asynchronously). */
   edges: Array<{ source: string; target: string; async?: boolean; rule?: Partial<EdgeRule> }>;
 }

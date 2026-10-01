@@ -1,19 +1,7 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { MOD, center, nodes, openApp as open, overlaps, quickAdd } from "./helpers";
 
 // Spec 02: one test per editor bug from the diagnosis (B1–B6) plus the CAN-05 shortcuts.
-
-const nodes = (page: Page) => page.locator(".react-flow__node");
-const MOD = process.platform === "darwin" ? "Meta" : "Control";
-
-async function open(page: Page) {
-  await page.goto("/");
-  await expect(page.locator(".react-flow")).toBeVisible();
-}
-
-async function center(locator: Locator) {
-  const box = (await locator.boundingBox())!;
-  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-}
 
 /** Mouse drag with intermediate moves (dnd-kit needs > 6px of movement to start). */
 async function mouseDrag(
@@ -37,17 +25,6 @@ async function dragFromPalette(page: Page, componentId: string, to: { x: number;
     await center(page.locator(`[data-palette-item="${componentId}"]`).first()),
     to,
   );
-}
-
-async function quickAdd(page: Page, label: string) {
-  await page
-    .getByRole("button", { name: `Add ${label} to canvas` })
-    .first()
-    .click();
-}
-
-function overlaps(a: { x: number; y: number; width: number; height: number }, b: typeof a) {
-  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
 test("B1: dropping on the center of the empty canvas (over the empty state) adds a node", async ({
