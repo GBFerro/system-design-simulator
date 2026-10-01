@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { loadReference, openApp } from "./helpers";
 
 // Spec 06 (TRF-01..03): live traffic runs the tick loop in the engine worker.
 
@@ -12,10 +13,8 @@ async function readClock(clock: Locator): Promise<number> {
 }
 
 async function openLiveTraffic(page: Page): Promise<Locator> {
-  await page.goto("/");
-  await expect(page.locator(".react-flow")).toBeVisible();
-  await page.getByTitle("Load reference solution").click();
-  await expect(page.locator(".react-flow__node").first()).toBeVisible();
+  await openApp(page);
+  await loadReference(page);
   await page.getByRole("tab", { name: "Simulate" }).click();
   const panel = page.getByRole("region", { name: "Live traffic" });
   await expect(panel).toBeVisible();

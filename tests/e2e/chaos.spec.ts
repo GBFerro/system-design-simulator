@@ -1,20 +1,12 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { center, loadReference, nodes, openApp } from "./helpers";
 
 // Spec 08 (CHS-01/02/04): faults injected into the live run, blast radius and
 // timeline. Spec 12 (ADV-03): structure hints in the Advisor tab.
 
-const nodes = (page: Page) => page.locator(".react-flow__node");
-
-async function center(locator: Locator) {
-  const box = (await locator.boundingBox())!;
-  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-}
-
 async function loadReferenceAndPlay(page: Page) {
-  await page.goto("/");
-  await expect(page.locator(".react-flow")).toBeVisible();
-  await page.getByTitle("Load reference solution").click();
-  await expect(nodes(page).first()).toBeVisible();
+  await openApp(page);
+  await loadReference(page);
   await page.getByRole("tab", { name: "Simulate" }).click();
   const live = page.getByRole("region", { name: "Live traffic" });
   // 20×: this reference is already overloaded at the default load, so after a
@@ -68,8 +60,8 @@ test("inject a fault from the Chaos tab: blast radius, timeline, then heal", asy
 });
 
 test("Kill/Restore from the context menu; faults need a live run", async ({ page }) => {
-  await page.goto("/");
-  await page.getByTitle("Load reference solution").click();
+  await openApp(page);
+  await loadReference(page);
   const app = nodes(page).filter({ hasText: "App Server" }).first();
   await expect(app).toBeVisible();
 
@@ -95,8 +87,7 @@ test("Kill/Restore from the context menu; faults need a live run", async ({ page
 });
 
 test("Advisor: structure hints appear and go away when fixed", async ({ page }) => {
-  await page.goto("/");
-  await expect(page.locator(".react-flow")).toBeVisible();
+  await openApp(page);
   await page.getByRole("tab", { name: /Advisor/ }).click();
   const panel = page.getByTestId("advisor-panel");
   await expect(panel.getByText("Add components to the canvas")).toBeVisible();

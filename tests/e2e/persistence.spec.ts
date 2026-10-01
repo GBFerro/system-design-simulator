@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Download, type Page } from "@playwright/test";
+import { edges, loadReference, nodes, openApp as open } from "./helpers";
 
 // Spec 05: export → fresh storage → import, and a real v1 localStorage opening in v2.
 
@@ -10,14 +11,6 @@ const V1_FIXTURE = JSON.parse(
 
 // Wide enough that the top bar's Reference button isn't covered by the problem title.
 test.use({ viewport: { width: 1600, height: 900 } });
-
-const nodes = (page: Page) => page.locator(".react-flow__node");
-const edges = (page: Page) => page.locator(".react-flow__edge");
-
-async function open(page: Page) {
-  await page.goto("/");
-  await expect(page.locator(".react-flow")).toBeVisible();
-}
 
 async function readJson(download: Download) {
   const path = await download.path();
@@ -52,8 +45,7 @@ function readIdb(page: Page, key: string) {
 
 test("export JSON → clear storage → import restores the design", async ({ page, browser }) => {
   await open(page);
-  await page.getByTitle("Load reference solution").click();
-  await expect(nodes(page).first()).toBeVisible();
+  await loadReference(page);
   const nodeCount = await nodes(page).count();
   const edgeCount = await edges(page).count();
   expect(nodeCount).toBeGreaterThan(1);

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { loadReference, openApp } from "./helpers";
 
 // Spec 04: the "Simulate" button runs analyze() in the engine Web Worker.
 test("Simulate analyzes a reference solution in a Web Worker", async ({ page }) => {
@@ -10,13 +11,11 @@ test("Simulate analyzes a reference solution in a Web Worker", async ({ page }) 
   const workers: string[] = [];
   page.on("worker", (w) => workers.push(w.url()));
 
-  await page.goto("/");
-  await expect(page.locator(".react-flow")).toBeVisible();
+  await openApp(page);
   // The worker is lazy: nothing is spawned before the first simulation.
   expect(workers).toEqual([]);
 
-  await page.getByTitle("Load reference solution").click();
-  await expect(page.locator(".react-flow__node").first()).toBeVisible();
+  await loadReference(page);
 
   await page.getByRole("button", { name: "Simulate", exact: true }).click();
   await expect(page.getByText("Simulation complete!")).toBeVisible();
