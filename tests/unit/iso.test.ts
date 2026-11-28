@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { SYSTEM_COMPONENTS } from "@/data/components";
 import {
   ISO_ORIGIN,
+  ISO_STATUS,
   ISO_TINT_VAR,
   boxFaces,
   diamond,
@@ -117,6 +118,12 @@ describe("headlineMetricOf", () => {
   it.each(P99)("%s shows p99", (a) => expect(headlineMetricOf(a)).toBe("p99"));
   it.each(UTIL)("%s shows utilization", (a) => expect(headlineMetricOf(a)).toBe("utilization"));
   it.each(RPS)("%s shows rpsIn", (a) => expect(headlineMetricOf(a)).toBe("rpsIn"));
+});
+
+describe("ISO_STATUS: the one status table (component and instance nodes)", () => {
+  it("maps each runtime status to its halo; down is err", () => {
+    expect(ISO_STATUS).toEqual({ ok: "ok", warn: "slow", critical: "err", down: "err" });
+  });
 });
 
 describe("ISO_TINT_VAR: the one tint table (nodes and palette chips)", () => {

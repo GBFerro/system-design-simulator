@@ -3,8 +3,8 @@
 import { memo, useMemo } from "react";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { ReturnHandles } from "./ReturnHandles";
-import { ChevronUp, Server } from "lucide-react";
-import { ICON_MAP } from "@/lib/icons";
+import { ChevronUp } from "lucide-react";
+import { ISO_STATUS, isoArchetypeOf, isoTintOf } from "@/lib/iso";
 import { abbrev, fmtMs } from "@/lib/runtimeMetrics";
 import { MAX_INSTANCE_CARDS, downInstances } from "@/lib/instances";
 import { useChaosStore } from "@/store/chaosStore";
@@ -12,6 +12,7 @@ import { useExpandedNodesStore } from "@/store/expandedNodesStore";
 import { useNodeRuntime } from "@/store/runtimeStore";
 import { useIsCoarsePointer } from "@/hooks/useBreakpoint";
 import type { InstanceCardData } from "../instanceGraph";
+import { IsoModel } from "./IsoModel";
 import { RUNTIME_STATUS_META, utilizationBarClass } from "./runtimeStatus";
 
 type InstanceNodeType = Node<InstanceCardData, "instance">;
@@ -25,7 +26,6 @@ type InstanceNodeType = Node<InstanceCardData, "instance">;
  */
 function InstanceNodeInner({ data, selected }: NodeProps<InstanceNodeType>) {
   const { nodeId, lane, instances, stacked, base } = data;
-  const Icon = ICON_MAP[base.icon] ?? Server;
   const isCoarse = useIsCoarsePointer();
   const m = useNodeRuntime(nodeId);
   const faults = useChaosStore((s) => s.faults);
@@ -49,7 +49,7 @@ function InstanceNodeInner({ data, selected }: NodeProps<InstanceNodeType>) {
       data-instance-of={nodeId}
       data-lane={lane}
       data-down={allDown ? "true" : undefined}
-      className={`relative flex h-[68px] w-[176px] flex-col justify-center gap-1 rounded-xl border bg-zinc-900 px-3 shadow-[var(--shadow-e2)] ${
+      className={`relative flex h-[68px] w-[176px] flex-col justify-center gap-1 rounded-xl border bg-zinc-900 px-2 shadow-[var(--shadow-e2)] ${
         allDown
           ? "border-rose-500/60"
           : selected
@@ -88,44 +88,56 @@ function InstanceNodeInner({ data, selected }: NodeProps<InstanceNodeType>) {
         </button>
       )}
 
-      <div className="flex items-center gap-2">
-        <Icon className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden />
-        <span className="truncate text-[11px] font-medium text-zinc-200">
-          {stacked > 0 ? `+${stacked} instances` : `${base.label} #${lane + 1}`}
-        </span>
-        {heldDown > 0 && (
-          <span className="ml-auto shrink-0 rounded bg-rose-500/15 px-1 font-mono text-[9px] text-rose-300">
-            {stacked > 0 ? `${heldDown} down` : "down"}
-          </span>
-        )}
-      </div>
+      <div className="flex items-center gap-1">
+        {/* The component's model, ~48 px, with the status halo (none without a snapshot) */}
+        <IsoModel
+          archetype={isoArchetypeOf(base.componentId)}
+          tint={isoTintOf(base.componentId, base.category)}
+          status={m ? ISO_STATUS[allDown ? "down" : m.status] : undefined}
+          className="pointer-events-none h-12 w-12 shrink-0"
+        />{" "}
+        <div className="flex min-w-0 flex-1 flex-col justify-center gap-1">
+          <div className="flex items-center gap-2">
+            <span className="truncate text-[11px] font-medium text-zinc-200">
+              {stacked > 0 ? `+${stacked} instances` : `${base.label} #${lane + 1}`}
+            </span>
+            {heldDown > 0 && (
+              <span className="ml-auto shrink-0 rounded bg-rose-500/15 px-1 font-mono text-[9px] text-rose-300">
+                {stacked > 0 ? `${heldDown} down` : "down"}
+              </span>
+            )}
+          </div>
 
-      {m && meta && (
-        <div className="font-mono text-[9px] leading-none text-zinc-300">
-          <div className="flex items-center gap-1">
-            <span
-              className={`flex shrink-0 items-center ${meta.text}`}
-              role="img"
-              aria-label={`Status: ${meta.label}`}
-            >
-              <meta.Icon className="h-2.5 w-2.5" aria-hidden />
-            </span>
-            <span title="Requests in (req/s), this card's share">{abbrev(rps)}/s</span>
-            <span className="ml-auto text-zinc-400">
-              p99 <span className="text-zinc-200">{allDown ? "—" : fmtMs(m.p99)}</span>
-            </span>
-          </div>
-          <div className="mt-1 flex items-center gap-1">
-            <div className="h-1 flex-1 overflow-hidden rounded-full bg-zinc-800">
-              <div
-                className={`h-full rounded-full ${utilizationBarClass(util)}`}
-                style={{ width: `${allDown ? 0 : Math.min(100, util * 100)}%` }}
-              />
+          {m && meta && (
+            <div className="whitespace-nowrap font-mono text-[9px] leading-none text-zinc-300">
+              <div className="flex items-center gap-1">
+                <span
+                  className={`flex shrink-0 items-center ${meta.text}`}
+                  role="img"
+                  aria-label={`Status: ${meta.label}`}
+                >
+                  <meta.Icon className="h-2.5 w-2.5" aria-hidden />
+                </span>
+                <span title="Requests in (req/s), this card's share">{abbrev(rps)}/s</span>
+                <span className="ml-auto text-zinc-400">
+                  p99 <span className="text-zinc-200">{allDown ? "—" : fmtMs(m.p99)}</span>
+                </span>
+              </div>
+              <div className="mt-1 flex items-center gap-1">
+                <div className="h-1 flex-1 overflow-hidden rounded-full bg-zinc-800">
+                  <div
+                    className={`h-full rounded-full ${utilizationBarClass(util)}`}
+                    style={{ width: `${allDown ? 0 : Math.min(100, util * 100)}%` }}
+                  />
+                </div>
+                <span className="w-7 text-right">
+                  {allDown ? "0%" : `${Math.round(util * 100)}%`}
+                </span>
+              </div>
             </div>
-            <span className="w-7 text-right">{allDown ? "0%" : `${Math.round(util * 100)}%`}</span>
-          </div>
+          )}
         </div>
-      )}
+      </div>
 
       <Handle
         type="target"
