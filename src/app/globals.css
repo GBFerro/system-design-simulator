@@ -137,6 +137,11 @@
   --sf-ok: #2f7a4c;
   --sf-slow: #9c5f0c;
   --sf-err: #b3313e;
+  /* The paper note (text node): background, folded corner and its light drop shadow. Ink and muted
+     on the note background are 14.2 and 5.3 (light), 10.5 and 4.8 (dark): tests/unit/theme-tokens. */
+  --sf-note-bg: #fbf1da;
+  --sf-note-fold: #eadbb8;
+  --sf-note-shadow: 1px 2px 0 #26211c2e;
   /* Component families: the seven pastels (the isometric models and the palette chips). */
   --sf-cat-client: #e9e2d6;
   --sf-cat-network: #dce6f1;
@@ -285,6 +290,9 @@
   --sf-ok: #5cc98a;
   --sf-slow: #e8a84a;
   --sf-err: #ee7a84;
+  --sf-note-bg: #3a3226;
+  --sf-note-fold: #2a241b;
+  --sf-note-shadow: 1px 2px 0 #00000080;
   --sf-cat-client: #4a4238;
   --sf-cat-network: #34465a;
   --sf-cat-compute: #443d5e;
@@ -618,6 +626,18 @@ button:not([disabled]):active {
 }
 .iso-dash {
   animation: iso-dash 0.9s linear infinite;
+}
+/* The advisor ghost's outline (redesign phase 2): dashed in the accent, drawn around the box of
+   the model it would add. The model itself is translucent (opacity on its wrapper). */
+[data-ghost-outline] {
+  border: 1.5px dashed var(--sf-accent);
+  border-radius: var(--sf-radius);
+}
+/* The folded corner of a note (text node): a flap in the fold token, the lower-left half of a
+   square at the top-right corner. */
+[data-note-fold] {
+  background-color: var(--sf-note-fold);
+  clip-path: polygon(0 0, 100% 100%, 0 100%);
 }
 /* Advisor quick-fix preview (Spec 12): edges the fix removes fade out dashed
    in err, edges whose rule it changes turn resp. New ones are ghost edges. */

@@ -6,15 +6,15 @@ import type { ComponentNodeData } from "@/store/canvasStore";
 import { useCanvasStore, useIsActiveTabReadOnly } from "@/store/canvasStore";
 import { ChevronDown, TriangleAlert, OctagonAlert } from "lucide-react";
 import { useIsCoarsePointer } from "@/hooks/useBreakpoint";
-import type { RuntimeNodeStatus } from "@/engine/types";
 import {
+  ISO_STATUS,
   formatHeadline,
   headlineMetricOf,
   isoArchetypeOf,
   isoTintOf,
   type IsoHeadline,
 } from "@/lib/iso";
-import { IsoModel, type IsoStatus } from "./IsoModel";
+import { IsoModel } from "./IsoModel";
 import { NodeActionsToolbar } from "./NodeActionsToolbar";
 import { NodeMetricsBadge } from "./NodeMetricsBadge";
 import { ReturnHandles } from "./ReturnHandles";
@@ -26,17 +26,6 @@ import { useExpandedNodesStore } from "@/store/expandedNodesStore";
 import { clearNodeAdded, useNodeLanding } from "@/store/motionStore";
 
 type ComponentNode = Node<ComponentNodeData, "component">;
-
-/**
- * The model's halo by runtime status. A node with no snapshot has no halo; the status icon in the
- * metrics badge still says it too (color AND icon).
- */
-const ISO_STATUS: Record<RuntimeNodeStatus, IsoStatus> = {
-  ok: "ok",
-  warn: "slow",
-  critical: "err",
-  down: "err",
-};
 
 /** The one live figure of a node, under its name. Reads only this node's metrics. */
 function NodeHeadline({ nodeId, field }: { nodeId: string; field: IsoHeadline }) {

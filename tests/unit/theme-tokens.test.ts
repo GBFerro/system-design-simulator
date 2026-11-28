@@ -169,6 +169,40 @@ describe("contrast of the text pairs (criterion 3)", () => {
   });
 });
 
+describe("the paper note tokens (redesign phase 2, slice 1, criterion 6)", () => {
+  const WANT = {
+    light: {
+      "--sf-note-bg": "#FBF1DA",
+      "--sf-note-fold": "#EADBB8",
+      "--sf-note-shadow": "1px 2px 0 #26211C2E",
+    },
+    dark: {
+      "--sf-note-bg": "#3A3226",
+      "--sf-note-fold": "#2A241B",
+      "--sf-note-shadow": "1px 2px 0 #00000080",
+    },
+  } as const;
+  const MIN_RATIO = { light: { ink: 14.2, muted: 5.3 }, dark: { ink: 10.5, muted: 4.8 } } as const;
+
+  for (const theme of THEMES) {
+    it(`defines the three note tokens with their exact values in ${theme}`, () => {
+      for (const [name, value] of Object.entries(WANT[theme])) {
+        expect(resolve(theme, name).toLowerCase(), name).toBe(value.toLowerCase());
+      }
+    });
+
+    it(`ink and muted on the note background reach 4.5:1 (and the measured ratio) in ${theme}`, () => {
+      const bg = tok(theme, "--sf-note-bg");
+      const ink = ratio(tok(theme, "--sf-ink"), bg);
+      const muted = ratio(tok(theme, "--sf-muted"), bg);
+      expect(ink).toBeGreaterThanOrEqual(4.5);
+      expect(muted).toBeGreaterThanOrEqual(4.5);
+      expect(ink).toBeGreaterThanOrEqual(MIN_RATIO[theme].ink - 0.05);
+      expect(muted).toBeGreaterThanOrEqual(MIN_RATIO[theme].muted - 0.05);
+    });
+  }
+});
+
 describe("the blast outline (Decisions: orange resolves to the accent)", () => {
   it("uses the err token on the node and on the edge, never the orange palette", () => {
     for (const file of [

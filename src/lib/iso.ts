@@ -3,6 +3,7 @@
  * archetypes and 7 tints a component draws with, its headline metric, and the pure geometry
  * of the mockup (`pt` around the origin (80, 104) of a 160x160 viewBox). No React here.
  */
+import type { RuntimeNodeStatus } from "@/engine/types";
 import { abbrev, fmtMs, fmtPct } from "@/lib/runtimeMetrics";
 
 export type IsoArchetype =
@@ -119,6 +120,17 @@ export function isoTintOf(componentId: string, category?: string): IsoTint {
   if (a) return ARCHETYPE_TINT[a];
   return (category !== undefined ? CATEGORY_TINT[category] : undefined) ?? "compute";
 }
+
+/**
+ * The model's halo by runtime status (the one table of the component node and the instance cards).
+ * A node with no snapshot has no halo; the status icon says it too (color AND icon).
+ */
+export const ISO_STATUS: Record<RuntimeNodeStatus, "ok" | "slow" | "err"> = {
+  ok: "ok",
+  warn: "slow",
+  critical: "err",
+  down: "err",
+};
 
 /** The one runtime figure a model shows in its headline row. */
 export function headlineMetricOf(archetype: IsoArchetype): IsoHeadline {
