@@ -303,10 +303,19 @@ test("no drag through the ghost's handles draws a connection line or adds an edg
 }) => {
   await previewCacheGhost(page);
   const flowNode = ghostFlowNode(page);
-  const edgeCount = () => page.locator(".react-flow__edge").count();
-  // Let the preview settle (its edges drawn) before counting
+  // The user's edges only: the preview's own (ghost) edges mount and unmount on their own
+  const edgeCount = () => page.locator(".react-flow__edge:not(:has([data-ghost-edge]))").count();
   await expect(page.locator("[data-ghost-edge]").first()).toBeVisible();
-  const edgesBefore = await edgeCount();
+  // Baseline once two consecutive reads match
+  let edgesBefore = await edgeCount();
+  await expect
+    .poll(async () => {
+      const now = await edgeCount();
+      const stable = now === edgesBefore;
+      edgesBefore = now;
+      return stable;
+    })
+    .toBe(true);
   const center = async (loc: Locator) => {
     const b = (await loc.boundingBox())!;
     return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
