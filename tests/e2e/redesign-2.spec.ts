@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { THEMES, type Theme } from "../theme-expected";
+import { SYSTEM_COMPONENTS } from "@/data/components";
 import { isoArchetypeOf, isoTintOf } from "@/lib/iso";
 import { INSTANCE_CARD_STEP } from "@/components/canvas/instanceGraph";
 import { TEXT_NODE_SIZE } from "@/lib/placement";
@@ -69,6 +70,8 @@ async function previewCacheGhost(page: Page) {
   await expect(page.locator('[data-ghost-node="cache"]')).toBeVisible();
 }
 
+const CACHE_LABEL = SYSTEM_COMPONENTS.find((c) => c.id === "cache")!.label;
+
 const ghostFlowNode = (page: Page) =>
   page.locator('.react-flow__node:has([data-ghost-node="cache"])');
 
@@ -106,7 +109,42 @@ test("the ghost is the cache's isometric model, translucent, in a 160 x 120 box 
     expect(style.style, theme).toBe("dashed");
     expect(style.color, theme).toBe(await computed(page, "color", "var(--sf-accent)"));
 
-    await expect(ghost.getByText("New", { exact: true }), theme).toBeVisible();
+    const pill = ghost.getByText("New", { exact: true });
+    await expect(pill, theme).toBeVisible();
+    const pillStyle = await pill.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { color: s.color, bg: s.backgroundColor };
+    });
+    expect(pillStyle.color, `${theme} New ink`).toBe(
+      await computed(page, "color", "var(--sf-accent-ink)"),
+    );
+    expect(pillStyle.bg, `${theme} New bg`).toBe(
+      await computed(page, "backgroundColor", "var(--sf-accent)"),
+    );
+    // The name pill reads the component's own label, in ink
+    const name = ghost.getByText(CACHE_LABEL, { exact: true });
+    await expect(name, theme).toBeVisible();
+    expect(await name.evaluate((el) => getComputedStyle(el).color), `${theme} name ink`).toBe(
+      await computed(page, "color", "var(--sf-ink)"),
+    );
+    // Overlays never take the pointer: the model's wrapper and the outline
+    expect(
+      await model.evaluate(
+        (svg) => getComputedStyle(svg.parentElement as HTMLElement).pointerEvents,
+      ),
+      `${theme} model wrapper`,
+    ).toBe("none");
+    expect(await outline.evaluate((el) => getComputedStyle(el).pointerEvents), theme).toBe("none");
+    // The handles sit at 54% of the 160 x 120 box
+    const nodeBox = (await ghostFlowNode(page).boundingBox())!;
+    for (const side of [".target", ".source"]) {
+      const hb = (await ghostFlowNode(page).locator(`.react-flow__handle${side}`).boundingBox())!;
+      const scale = nodeBox.height / 120;
+      expect(
+        Math.abs((hb.y + hb.height / 2 - nodeBox.y) / scale - 0.54 * 120),
+        `${theme} ${side} handle y`,
+      ).toBeLessThanOrEqual(3);
+    }
     const line = ghost.getByText("1 instance", { exact: true });
     await expect(line, theme).toBeVisible();
     // The instance line sits inside the dashed outline, clear of its dashes by at least 4 px
@@ -223,6 +261,10 @@ test("every instance card holds one 48 px model of its component, left of its na
       await expect(model, `${label} card ${i}`).toHaveCount(1);
       await expect(model).toHaveAttribute("data-iso-kind", isoArchetypeOf("app-server"));
       await expect(model).toHaveAttribute("data-iso-tint", isoTintOf("app-server"));
+      expect(
+        await model.evaluate((el) => getComputedStyle(el).pointerEvents),
+        `${label} model ${i} pointer-events`,
+      ).toBe("none");
       const m = (await model.boundingBox())!;
       expect(m.width / scale, `${label} model ${i}`).toBeGreaterThanOrEqual(44);
       expect(m.width / scale, `${label} model ${i}`).toBeLessThanOrEqual(52);
@@ -250,6 +292,58 @@ test("every instance card holds one 48 px model of its component, left of its na
   expect(ys).toHaveLength(5);
   for (let i = 1; i < ys.length; i++) {
     expect(Math.abs(ys[i] - ys[i - 1] - INSTANCE_CARD_STEP), `step ${i}`).toBeLessThanOrEqual(1);
+  }
+});
+
+test("an instance card of a user-made component takes its tint from the component's category", async ({
+  page,
+}) => {
+  await page.addInitScript(
+    ({ version }) => {
+      localStorage.setItem(
+        "systemsim-canvas",
+        JSON.stringify({
+          state: {
+            nodes: [
+              {
+                id: "user-vault-1",
+                type: "component",
+                position: { x: 200, y: 200 },
+                data: {
+                  componentId: "user-vault",
+                  label: "Vault",
+                  icon: "Server",
+                  category: "messaging",
+                  scalable: true,
+                  params: { instances: 2 },
+                },
+              },
+            ],
+            edges: [],
+            tabs: [{ id: "my-design", label: "My Design", nodes: [], edges: [] }],
+            activeTabId: "my-design",
+          },
+          version,
+        }),
+      );
+    },
+    { version: STORE_VERSION },
+  );
+  await open(page, "/");
+  await stylesApplied(page);
+  await page
+    .locator('.react-flow__node[data-id="user-vault-1"]')
+    .getByRole("button", { name: "Show the 2 instances" })
+    .click();
+  const cards = page.getByTestId("instance-card");
+  await expect(cards).toHaveCount(2);
+  // not in the catalog: the tint can only come from the category
+  expect(isoTintOf("user-vault")).not.toBe(isoTintOf("user-vault", "messaging"));
+  for (let i = 0; i < 2; i++) {
+    await expect(cards.nth(i).locator("svg[data-iso-kind]")).toHaveAttribute(
+      "data-iso-tint",
+      isoTintOf("user-vault", "messaging"),
+    );
   }
 });
 
@@ -395,6 +489,8 @@ test("a note is a slip of paper: tokens for the card, fold and ink, in both them
       `${theme} fold right`,
     ).toBeLessThanOrEqual(2);
     expect(Math.abs(fb.y - cb.y), `${theme} fold top`).toBeLessThanOrEqual(2);
+    expect(Math.abs(fb.width - 14), `${theme} fold width`).toBeLessThanOrEqual(1);
+    expect(Math.abs(fb.height - 14), `${theme} fold height`).toBeLessThanOrEqual(1);
     expect(await fold.evaluate((el) => getComputedStyle(el).backgroundColor), theme).toBe(
       await computed(page, "backgroundColor", "var(--sf-note-fold)"),
     );
