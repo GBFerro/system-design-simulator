@@ -136,26 +136,116 @@ test("the ghost is the cache's isometric model, translucent, in a 160 x 120 box 
     ).toBe("none");
     expect(await outline.evaluate((el) => getComputedStyle(el).pointerEvents), theme).toBe("none");
     // The handles sit at 54% of the 160 x 120 box
-    const nodeBox = (await ghostFlowNode(page).boundingBox())!;
-    for (const side of [".target", ".source"]) {
-      const hb = (await ghostFlowNode(page).locator(`.react-flow__handle${side}`).boundingBox())!;
-      const scale = nodeBox.height / 120;
-      expect(
-        Math.abs((hb.y + hb.height / 2 - nodeBox.y) / scale - 0.54 * 120),
-        `${theme} ${side} handle y`,
-      ).toBeLessThanOrEqual(3);
+    // (all rects read in one go: the viewport may still be settling between two reads)
+    const handleY = await ghostFlowNode(page).evaluate((node) => {
+      const n = node.getBoundingClientRect();
+      const scale = n.height / 120;
+      const at = (sel: string) => {
+        const r = node.querySelector(sel)!.getBoundingClientRect();
+        return (r.y + r.height / 2 - n.y) / scale;
+      };
+      return {
+        ".target": at(".react-flow__handle.target"),
+        ".source": at(".react-flow__handle.source"),
+      };
+    });
+    for (const [side, y] of Object.entries(handleY)) {
+      expect(Math.abs(y - 0.54 * 120), `${theme} ${side} handle y`).toBeLessThanOrEqual(3);
     }
     const line = ghost.getByText("1 instance", { exact: true });
     await expect(line, theme).toBeVisible();
     // The instance line sits inside the dashed outline, clear of its dashes by at least 4 px
-    const o = (await outline.boundingBox())!;
-    const l = (await line.boundingBox())!;
-    expect(l.y - o.y, `${theme} line top`).toBeGreaterThanOrEqual(4);
-    expect(o.y + o.height - (l.y + l.height), `${theme} line bottom`).toBeGreaterThanOrEqual(4);
-    expect(l.x - o.x, `${theme} line left`).toBeGreaterThanOrEqual(4);
-    expect(o.x + o.width - (l.x + l.width), `${theme} line right`).toBeGreaterThanOrEqual(4);
+    // (in flow units, both rects read in one go: the viewport may still be settling)
+    const gaps = await ghost.evaluate((root) => {
+      const o = root.querySelector("[data-ghost-outline]")!.getBoundingClientRect();
+      const l = [...root.querySelectorAll("span")]
+        .find((s) => s.textContent === "1 instance")!
+        .getBoundingClientRect();
+      const k = o.width / 160;
+      return {
+        top: (l.y - o.y) / k,
+        bottom: (o.y + o.height - (l.y + l.height)) / k,
+        left: (l.x - o.x) / k,
+        right: (o.x + o.width - (l.x + l.width)) / k,
+      };
+    });
+    expect(gaps.top, `${theme} line top`).toBeGreaterThanOrEqual(4);
+    expect(gaps.bottom, `${theme} line bottom`).toBeGreaterThanOrEqual(4);
+    expect(gaps.left, `${theme} line left`).toBeGreaterThanOrEqual(4);
+    expect(gaps.right, `${theme} line right`).toBeGreaterThanOrEqual(4);
     await expect(ghost.locator("[data-iso-status]"), theme).toHaveCount(0);
     await expect(ghost.locator("[data-iso-selected]"), theme).toHaveCount(0);
+  }
+});
+
+test("the ghost's overlays take no pointer by their own class, and its geometry, pills and handles are pinned", async ({
+  page,
+}) => {
+  await previewCacheGhost(page);
+  const ghost = page.locator('[data-ghost-node="cache"]');
+  const model = ghost.locator("svg[data-iso-kind]");
+  const wrapper = model.locator("xpath=..");
+  const outline = ghost.locator("[data-ghost-outline]");
+
+  // The node wrapper's inline pointer-events:none is inherited; take it away so the children's own
+  // classes are what the computed value reads
+  await ghostFlowNode(page).evaluate((el) => ((el as HTMLElement).style.pointerEvents = "auto"));
+  expect(await wrapper.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe("none");
+  expect(await outline.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe("none");
+
+  // The model: 96 px, 32 px from the left and flush with the top of the 160 x 120 box
+  // (layout offsets inside the box, read in one go: the viewport may still be settling)
+  const geo = await ghost.evaluate((root) => {
+    const svg = root.querySelector("svg[data-iso-kind]") as SVGSVGElement;
+    const wrap = svg.parentElement as HTMLElement;
+    const pill = [...root.querySelectorAll("span")].find(
+      (s) => s.textContent === "New",
+    ) as HTMLElement;
+    const v = document.querySelector(".react-flow__viewport") as HTMLElement;
+    const k = new DOMMatrix(getComputedStyle(v).transform).a;
+    const r = svg.getBoundingClientRect();
+    return {
+      left: wrap.offsetLeft,
+      top: wrap.offsetTop,
+      w: wrap.offsetWidth,
+      h: wrap.offsetHeight,
+      svgW: r.width / k,
+      svgH: r.height / k,
+      pillTop: pill.offsetTop,
+    };
+  });
+  expect(Math.abs(geo.left - 32), "model left").toBeLessThanOrEqual(2);
+  expect(Math.abs(geo.top), "model top").toBeLessThanOrEqual(2);
+  expect(Math.abs(geo.w - 96), "wrapper width").toBeLessThanOrEqual(2);
+  expect(Math.abs(geo.h - 96), "wrapper height").toBeLessThanOrEqual(2);
+  expect(Math.abs(geo.svgW - 96), "model width").toBeLessThanOrEqual(2);
+  expect(Math.abs(geo.svgH - 96), "model height").toBeLessThanOrEqual(2);
+  // The "New" pill straddles the top edge: its top is 10 px above the box
+  expect(Math.abs(geo.pillTop + 10), "New pill top").toBeLessThanOrEqual(2);
+
+  // The name pill is a panel-colored chip
+  const chip = ghost.getByText(CACHE_LABEL, { exact: true }).locator("xpath=..");
+  expect(await chip.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
+    await computed(page, "backgroundColor", "var(--sf-panel)"),
+  );
+
+  // The outline: 1.5 px (the browser may snap it to a device pixel) and rounded
+  const o = await outline.evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { width: parseFloat(s.borderTopWidth), radius: parseFloat(s.borderTopLeftRadius) };
+  });
+  expect(o.width, "outline width").toBeGreaterThanOrEqual(1);
+  expect(o.width, "outline width").toBeLessThanOrEqual(2);
+  expect(o.radius, "outline radius").toBeGreaterThan(0);
+
+  // Both handles are invisible
+  for (const side of [".target", ".source"]) {
+    expect(
+      await ghostFlowNode(page)
+        .locator(`.react-flow__handle${side}`)
+        .evaluate((el) => getComputedStyle(el).opacity),
+      `${side} handle opacity`,
+    ).toBe("0");
   }
 });
 
@@ -276,6 +366,13 @@ test("every instance card holds one 48 px model of its component, left of its na
       }));
       expect(Math.abs(c.w - 176), `${label} card ${i} width`).toBeLessThanOrEqual(1);
       expect(Math.abs(c.h - 68), `${label} card ${i} height`).toBeLessThanOrEqual(1);
+      // The text column takes the room the model leaves: it ends at the card's padding (8 px + 1 px border)
+      const col = (await model.locator("xpath=following-sibling::div").boundingBox())!;
+      const cb = (await card.boundingBox())!;
+      expect(
+        Math.abs((cb.x + cb.width - (col.x + col.width)) / scale - 9),
+        `${label} card ${i} text column right`,
+      ).toBeLessThanOrEqual(2);
     }
   };
   await check("no snapshot");
@@ -405,6 +502,16 @@ test("a card whose instances a fault took down shows the err halo", async ({ pag
 
   for (let i = 0; i < 5; i++) {
     await expect(cards.nth(i)).toHaveAttribute("data-down", "true");
+    // The pill: "down" on an instance's card, "N down" on the stacked one
+    const stacked =
+      (await cards
+        .nth(i)
+        .getByText(/^\+\d+ instances$/)
+        .count()) > 0;
+    await expect(
+      cards.nth(i).getByText(stacked ? /^\d+ down$/ : "down", { exact: !stacked }),
+      `card ${i} down pill`,
+    ).toBeVisible();
     await expect(cards.nth(i).locator("[data-iso-status]")).toHaveAttribute(
       "data-iso-status",
       "err",
@@ -443,6 +550,8 @@ test("one dead instance of a live node shows the err halo on its own card only",
   await expect(cards.nth(1)).toHaveAttribute("data-down", "true");
   await expect(cards.nth(1).locator("[data-iso-status]")).toHaveAttribute("data-iso-status", "err");
   await expect(cards.nth(0)).not.toHaveAttribute("data-down", "true");
+  await expect(cards.nth(1).getByText("down", { exact: true })).toBeVisible();
+  await expect(cards.nth(0).getByText(/down/)).toHaveCount(0);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -507,6 +616,9 @@ test("a note is a slip of paper: tokens for the card, fold and ink, in both them
     await expect
       .poll(() => card.evaluate((el) => getComputedStyle(el).borderTopStyle), `${theme} selected`)
       .toBe("dashed");
+    await expect
+      .poll(() => card.evaluate((el) => getComputedStyle(el).borderTopColor), `${theme} selected`)
+      .toBe(await computed(page, "color", "var(--sf-soft)"));
     await clickEmptyPane(page);
     await page.mouse.move(2, 2);
     await expect(note(page), theme).not.toHaveClass(/\bselected\b/);
