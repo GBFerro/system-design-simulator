@@ -282,6 +282,62 @@ test("the ghost stays outside the design: not selectable, no connection from its
   await expect(page.locator("[data-ghost-edge]")).toHaveCount(0);
 });
 
+test("the ghost's two handles take no pointer by their own class and are not connectable", async ({
+  page,
+}) => {
+  await previewCacheGhost(page);
+  // Take away the wrapper's inline pointer-events:none so the handles' own class is what reads
+  await ghostFlowNode(page).evaluate((el) => ((el as HTMLElement).style.pointerEvents = "auto"));
+  for (const side of [".target", ".source"]) {
+    const handle = ghostFlowNode(page).locator(`.react-flow__handle${side}`);
+    expect(
+      await handle.evaluate((el) => getComputedStyle(el).pointerEvents),
+      `${side} handle pointer-events`,
+    ).toBe("none");
+    await expect(handle, `${side} handle`).not.toHaveClass(/connectionindicator/);
+  }
+});
+
+test("no drag through the ghost's handles draws a connection line or adds an edge", async ({
+  page,
+}) => {
+  await previewCacheGhost(page);
+  const flowNode = ghostFlowNode(page);
+  const edgeCount = () => page.locator(".react-flow__edge").count();
+  // Let the preview settle (its edges drawn) before counting
+  await expect(page.locator("[data-ghost-edge]").first()).toBeVisible();
+  const edgesBefore = await edgeCount();
+  const center = async (loc: Locator) => {
+    const b = (await loc.boundingBox())!;
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  const drag = async (from: Locator, to: Locator) => {
+    const a = await center(from);
+    const z = await center(to);
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down();
+    await page.mouse.move(z.x, z.y, { steps: 8 });
+    // Mid-gesture: nothing is being drawn
+    await expect(page.locator(".react-flow__connectionline")).toHaveCount(0);
+    await page.mouse.up();
+  };
+
+  // 1. a real node's source handle toward the ghost's target handle
+  await drag(
+    page.locator('.react-flow__node[data-id^="app-server-"] .source:not([data-return-handle])'),
+    flowNode.locator(".react-flow__handle.target"),
+  );
+  expect(await edgeCount(), "after drag into the ghost").toBe(edgesBefore);
+
+  // 2. the ghost's source handle to the SQL DB's target handle
+  await drag(
+    flowNode.locator(".react-flow__handle.source"),
+    page.locator('.react-flow__node[data-id^="sql-db-"] .target:not([data-return-handle])'),
+  );
+  expect(await edgeCount(), "after drag out of the ghost").toBe(edgesBefore);
+  await expect(page.locator(".react-flow__connectionline")).toHaveCount(0);
+});
+
 // ---------------------------------------------------------------------------------------------
 // Instance cards
 // ---------------------------------------------------------------------------------------------
