@@ -13,6 +13,9 @@ false and the code the tests do not protect.
 - Inputs: PR number, base branch, head SHA (full 40 characters), spec path if any.
 - `gh pr view <n> --json body,headRefOid,baseRefName` and confirm the head SHA matches what you
   were given. If it does not, audit the current head and say so.
+- `gh pr checks <n>` on the head. Every check must have finished: a failed check is a finding and
+  the verdict is `FAIL`, without the rest of the audit; a pending one means stop and say CI has not
+  finished, with no verdict. Name the run id in the verdict.
 - Record `git status --short` of the main checkout. It must be identical at the end.
 
 ## 1. Light path: rebase without patch change

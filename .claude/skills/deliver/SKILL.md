@@ -65,6 +65,9 @@ Run the `verify-before-done` skill. Do not continue without a passed receipt for
 
 ## 8. Cold audit
 
+- Audit only after CI on the head: `gh pr checks <n> --watch`, then `gh pr checks <n>`. If a check
+  failed, fix it, verify, push, and wait again; `pr-ready.sh` refuses a red head anyway, so an
+  audit of one is wasted (#54 ran five).
 - Launch the `auditor` subagent in a fresh context with: the PR number, the base branch, the head
   SHA, and the spec path if any. Never audit in your own context: you wrote the change.
 - Post the verdict it returns as a PR comment (`gh pr comment <n> --body-file <file>`).
@@ -74,7 +77,8 @@ Run the `verify-before-done` skill. Do not continue without a passed receipt for
 - For each finding: fix the code, the test or the PR body (a false claim is fixed by correcting
   the claim or the code, never by deleting the evidence). Code and test fixes go to a worker; a
   finding on logic a worker wrote escalates it one step.
-- Verify again, push, and audit the **new head**. A verdict covers only the head it names.
+- Verify again, push, wait for CI on the new head (step 8), and audit the **new head**. A verdict
+  covers only the head it names.
 - A rebase with no patch change can use the light path in `cold-audit` (`git range-diff`).
 
 ## 10. Ready
