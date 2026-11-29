@@ -19,6 +19,8 @@ Hard limits:
 - **Mutations happen outside the repo**, in a detached worktree:
   `git worktree add --detach <temp-dir-outside-the-repo> <head-sha>`. Remove it at the end with
   `git worktree remove --force <dir>` and confirm `git worktree list` no longer shows it.
+- **Run every command in the foreground**, and never end a turn with background work running: an
+  auditor that stops to wait on its own process does not resume (#54, round 2).
 - Do not post the comment yourself unless the caller asked you to. Return the verdict comment body
   exactly in the contract below, so the caller can post it.
 

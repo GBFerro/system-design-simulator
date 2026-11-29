@@ -38,7 +38,10 @@ Cite `file:line`. A claim with no code is a **false claim**; a claim with code b
 ## 4. Mutate
 
 - Create a detached worktree outside the repo:
-  `git worktree add --detach <temp-dir-outside-the-repo> <head-sha>`.
+  `git worktree add --detach <temp-dir-outside-the-repo> <head-sha>`. Install its dependencies
+  with `npm ci` there; never junction or symlink the main checkout's `node_modules` into it. On
+  Windows `git worktree remove --force` follows an `mklink /J` junction and empties the main
+  checkout's `node_modules` (#54), and Turbopack rejects the junction anyway.
 - Sweep before you sample. On the first round, list from the hunks of `git diff -U0
   <base>...<head> -- src/` every changed condition (`if`, `&&`, `||`, `??`, a ternary, an early
   `return`), constant and call, and every caller of a function the PR adds or rewrites. Mutate
