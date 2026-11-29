@@ -43,7 +43,7 @@ src/
                   error budget, burn-rate chart with fault bands, verdict); EdgeCallsForm (an edge's
                   calls in the Props tab: condition, cache of a look-aside call, step, add/remove; link
                   fields); FlowPanel (Flow tab, lazy: one read/write request as a sequence diagram via
-                  traceCanvas) + SequenceDiagram (its SVG; hover/focus/tap highlights the edge);
+                  traceCanvas) + SequenceDiagram (its SVG; hover/focus/tap highlights the edge) + useRequestTrace (the trace hook the Flow tab and the trace card share: recompute keys, `data-traces` counter);
                   ParamsForm (Props tab, generated from the schema; `optionsFor` filters enums, `omitKeys`
                   leaves out what TechnologyPicker renders), TechnologyPicker (a central type's technology and
                   instance class, the source of its numbers, "Modified from" + Reset), ProblemBrief (the statement, constraints and
@@ -135,7 +135,8 @@ src/
                   framing (`framedViewport`: the view that centers a design in the part of the canvas the open cards leave, 24 px clear of them; every fit of the canvas goes through it),
                   topology (topologySignature: what structure-dependent views recompute on),
                   particles (edge width/status color tokens, ball paint), minimapColor (minimap node color per runtime status), drawParticles (the 2D painting of the flow overlay: which theme token goes to each ball's fill, outline and ring), themeColors (the `--sf-*` tokens as values for the 2D canvas and the export, `watchTheme`, the refreshing color cache), flowBalls (request balls of the flow overlay), instances (instance cards/lanes, edge-copy ids, instances down under faults), runtimeMetrics (snapshot sharing, sparklines, formatters),
-                  sequenceLayout (request-flow: a RequestTrace → lifelines, call/response/async arrows, hit/miss marks for the Flow tab)
+                  sequenceLayout (request-flow: a RequestTrace → lifelines, call/response/async arrows, hit/miss marks for the Flow tab),
+                  traceRows (a sequenceLayout → one row per arrow with route, result label and cumulative ms, for the trace card; `formatTotalMs`, the Flow tab's ms format)
   types/          shared interfaces
 tests/
   unit/           vitest (pure logic: scoring, engine, traffic patterns, persistence, store actions;

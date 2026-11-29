@@ -2,6 +2,7 @@
 
 import { useId } from "react";
 import type { SequenceArrow, SequenceLayout } from "@/lib/sequenceLayout";
+import { formatTotalMs } from "@/lib/traceRows";
 import { setFlowHighlight, useFlowHighlightStore } from "@/store/flowHighlightStore";
 
 const LINE = "#a1a1aa"; // zinc-400
@@ -10,10 +11,7 @@ const ACTIVE = "#22d3ee"; // cyan-400, the canvas highlight's color
 const COLORS = [LINE, ERROR, ACTIVE];
 
 /** Short ms label: one decimal under 10 ms, whole ms above. */
-function ms(v: number): string {
-  if (!Number.isFinite(v)) return "—";
-  return v < 10 ? `${v.toFixed(1)} ms` : `${Math.round(v)} ms`;
-}
+const ms = formatTotalMs;
 
 function truncate(label: string, max = 14): string {
   return label.length > max ? `${label.slice(0, max - 1)}…` : label;
