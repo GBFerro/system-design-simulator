@@ -69,7 +69,7 @@ src/
                   log RPS slider, PatternEditor + PatternPreview), PlaybackMini (top bar Simulate: starts the live run, then Pause/Resume + Stop),
                   simActions.ts (UI → controller via dynamic import; used by the `P` shortcut)
     ui/           shadcn-style primitives, Toast
-  data/           components.ts (42 specs), problems.ts (35), conceptLibrary.ts,
+  data/           components.ts (42 specs), problems.ts (35), conceptLibrary.ts, lessons.ts (the pilot lesson: five steps with their own graphs, fault and claims),
                   interviewData.ts, tradeoffCards.ts (21), learningPath.ts
   domain/
     components/   types.ts (ParamSpec/ComponentSchema/EdgeRule), params.ts (PARAM keys + spec builders),
@@ -138,7 +138,8 @@ src/
                   topology (topologySignature: what structure-dependent views recompute on),
                   particles (edge width/status color tokens, ball paint), minimapColor (minimap node color per runtime status), drawParticles (the 2D painting of the flow overlay: which theme token goes to each ball's fill, outline and ring), themeColors (the `--sf-*` tokens as values for the 2D canvas and the export, `watchTheme`, the refreshing color cache), flowBalls (request balls of the flow overlay), instances (instance cards/lanes, edge-copy ids, instances down under faults), runtimeMetrics (snapshot sharing, sparklines, formatters),
                   sequenceLayout (request-flow: a RequestTrace → lifelines, call/response/async arrows, hit/miss marks for the Flow tab),
-                  traceRows (the trace card's rows and result labels from the sequence layout, pure; `formatMs`)
+                  traceRows (the trace card's rows and result labels from the sequence layout, pure; `formatMs`),
+                  lesson (the pilot lesson's measuring, pure: `measureLessonStep` builds a step's graph with `buildReferenceGraph` and measures it at the problem's peak through an injected `analyze`/`analyzeUnderFault`, `lessonChange` = the "What changed" lines, `checkClaims` = the claims of a step against its measurements)
   types/          shared interfaces
 tests/
   unit/           vitest (pure logic: scoring, engine, traffic patterns, persistence, store actions;
@@ -215,6 +216,7 @@ scripts/          bundle-size.mjs (initial-JS budget vs bundle-baseline.json)
 - `learningPath.ts` prerequisites must be concepts taught by a strictly **earlier** problem in path order.
 - All 35 problems must have entries in `interviewData.ts` and a learning-path tier.
 - `tests/unit/catalog.test.ts` and `tests/unit/data.test.ts` check these rules.
+- **Lessons (`data/lessons.ts`)** hold no figure: every number on screen is measured by `lib/lesson.ts` (the real engine at the problem's peak, same graph + seed = same numbers), so no static lesson string contains a digit outside `p50`/`p95`/`p99` (`lessons.test.ts`). Each step carries its own graph (a problem's reference-solution shape: each componentId once, an entry node, every id in `components.ts`); the Technique step that ends the build is the problem's reference exactly, and the Failure and Summary steps reuse it. Every statement the prose makes about a direction or a bottleneck is a `claims` entry that `lesson.test.ts` checks against the real engine. A claim a measurement refutes is fixed in the copy, never in the engine, the reference or the `engine-golden` fixture. A lesson never reads or writes the user's graph, an undo entry or a run.
 - Content teaches interview candidates — every formula, figure, API shape, and real-world attribution must be correct.
 
 ## Conventions
