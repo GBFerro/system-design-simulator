@@ -53,14 +53,19 @@ just the task again.
    Anything outside it, or a decision the caller did not make, goes back as a question.
 2. Test first: write the test for the criterion, watch it fail for the right reason, then make it
    pass. The `require-test-first` sensor blocks production edits without a test. Then prove the
-   tests protect the change: run the one-line mutations in
-   [.claude/rules/testing.md](../.claude/rules/testing.md) and report each one, red or green.
+   tests protect the change with the sweep the cold audit runs (`cold-audit` skill, step 4): list
+   from `git diff -U0 -- src/` every changed condition, constant and call, and every caller of a
+   function you add or rewrite, and mutate each one, plus the one-line mutations in
+   [.claude/rules/testing.md](../.claude/rules/testing.md). A survivor is killed by a test you add,
+   or declared with the reason the PR body will carry. One sweep here is cheaper than one audit
+   round per gap (#43, #45, #51 and #54 each took several).
 3. Edit files with Edit or Write only, never through the shell.
 4. Run the fast checks on your change (`bash scripts/verify.sh lint format test`, or the subset the
    caller named) and fix what they report.
 5. Never commit, push, open or change a PR, or edit the harness. Those belong to the orchestrator.
 6. Report, in this order: files changed; tests added (file and name) and which criterion each
-   proves; the checks you ran, with exit status; what you could not do and why. Write "blocked" on
+   proves; each mutation, red or green, and each survivor as killed or declared; the checks you
+   ran, with exit status; what you could not do and why. Write "blocked" on
    the first line when you could not finish.
 
 ## Calibrating
