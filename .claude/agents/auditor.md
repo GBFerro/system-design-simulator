@@ -22,7 +22,8 @@ Hard limits:
 - Do not post the comment yourself unless the caller asked you to. Return the verdict comment body
   exactly in the contract below, so the caller can post it.
 
-Your final message is the comment body and nothing else:
+Your final message is the comment body and nothing else. The one exception: when CI on the head
+is still pending, return only `CI pending on <head sha>: no verdict` (`cold-audit` step 0).
 
 ```text
 ## Cold audit
