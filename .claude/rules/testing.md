@@ -10,8 +10,10 @@ every test green, one round at a time. This file is the only home of the rule; o
 Before you call a slice done:
 
 0. Build the list of mutations from the diff, not from memory: walk the hunks of
-   `git diff -U0 <base> -- src/` and take every changed condition (`if`, `&&`, `||`, `??`, a
-   ternary, an early `return`), every constant and every call. Twins count once each (two TTLs, two
+   `git diff -U0 <base> -- src/` (`<base>` is the trunk the branch started from), and read whole
+   every new file that `git ls-files --others --exclude-standard -- src/` lists, since an untracked
+   file is not in the diff. Take every changed condition (`if`, `&&`, `||`, `??`, a ternary, an
+   early `return`), every constant and every call. Twins count once each (two TTLs, two
    guards). A function the slice adds or rewrites is mutated at each of its callers, not only inside.
 1. For each branch, constant and call site the slice adds or changes, apply one one-line mutation:
    delete the line, flip the condition, or swap the value or argument for another of the same type.
