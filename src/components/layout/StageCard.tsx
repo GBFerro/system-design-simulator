@@ -1,6 +1,9 @@
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, ReactNode, Ref } from "react";
 
 interface StageCardProps {
+  /** The card's element, for a caller that places it itself (the trace card) or points `aria-controls` at it. */
+  id?: string;
+  ref?: Ref<HTMLDivElement>;
   /** `data-testid` of the card (`stage-topbar`, `stage-rail`, `stage-panel`, `stage-palette`). */
   testId: string;
   /** Shown or not: a closed card is `display: none` and inert; it never changes any other box. */
@@ -21,6 +24,8 @@ interface StageCardProps {
  * color, on the panel color. Position and size are the caller's.
  */
 export function StageCard({
+  id,
+  ref,
   testId,
   open = true,
   className = "",
@@ -35,6 +40,8 @@ export function StageCard({
   if (flat) return <div className="contents">{children}</div>;
   return (
     <div
+      id={id}
+      ref={ref}
       data-testid={testId}
       data-stage-card=""
       role={role}
