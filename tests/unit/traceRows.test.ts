@@ -135,6 +135,38 @@ describe("traceRows", () => {
     }
   });
 
+  it("a call arrow with no round trip, or a response that has one, carries no title", () => {
+    // (the layout always sets `ms` on a call, but its type allows both: the rows follow the kind)
+    const arrow = (kind: "call" | "response", ms?: number) => ({
+      kind,
+      n: 1,
+      edgeId: "e",
+      from: "a",
+      to: "b",
+      x1: 0,
+      x2: 1,
+      y: 0,
+      ok: true,
+      ms,
+      at: 3,
+      attempt: 0,
+    });
+    const layout = {
+      lifelines: [],
+      arrows: [arrow("call"), arrow("response", 5), arrow("call", 5)],
+      marks: [],
+      width: 0,
+      height: 0,
+    };
+    const rows = traceRows(layout, {}, "read");
+    expect(rows[0].ms).toBeUndefined();
+    expect(rows[0].round).toBeUndefined();
+    expect(rows[1].ms).toBeUndefined();
+    expect(rows[1].round).toBeUndefined();
+    expect(rows[2].ms).toBe(5);
+    expect(rows[2].round).toBe("5.0 ms");
+  });
+
   it("a call into a cache with a mark is HIT or MISS, the response after it OK", () => {
     const hit = rowsOf([call("app", "cache", 0, 2), cache("cache", true)]);
     expect(hit.map((r) => r.result)).toEqual(["HIT", "OK"]);

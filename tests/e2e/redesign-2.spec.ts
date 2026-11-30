@@ -1459,6 +1459,70 @@ test("with a snapshot and no entry point the card says so (14)", async ({ page }
   await expect(card.getByRole("button", { name: "Next request" })).toBeDisabled();
 });
 
+test("deleting the entry point while on request 2/10 says so, and neither arrow walks anywhere (14)", async ({
+  page,
+}, testInfo) => {
+  testInfo.setTimeout(90_000);
+  await open(page, "/?e2e");
+  await quickAdd(page, "Client");
+  await quickAdd(page, "App Server");
+  await connectSync(page, "client", "app-server");
+  await analyzeCold(page);
+  await openTraceCard(page);
+  await traced(page);
+  const card = traceCard(page);
+  const prev = card.getByRole("button", { name: "Previous request" });
+  const next = card.getByRole("button", { name: "Next request" });
+  await next.click();
+  await expect(card.getByTestId("trace-index")).toHaveText("2/10");
+  await expect(prev).toBeEnabled();
+  await traced(page);
+
+  // without the client the app server has no edges: nothing enters the design
+  await page.locator('.react-flow__node[data-id^="client-"]').click();
+  await page.keyboard.press("Delete");
+  await expect(nodesOf(page)).toHaveCount(1);
+  await expect(card.getByText(NO_ENTRY_WARNING)).toBeVisible(COLD);
+  await expect(card.getByTestId("trace-index")).toHaveText("2/10");
+  await expect(prev).toBeDisabled();
+  await expect(next).toBeDisabled();
+});
+
+test("the card's left edge follows the zoom controls' wherever they are (12)", async ({ page }) => {
+  await open(page, "/?e2e");
+  await stylesApplied(page);
+  await page.addStyleTag({ content: ".react-flow__controls { margin-left: 25px !important; }" });
+  await analyzedReference(page);
+  await openTraceCard(page);
+  await traced(page);
+  const g = await settledGeometry(page);
+  const controls = g.others[".react-flow__controls"]!;
+  // (the canvas is full-bleed on the stage: the style moved the controls off React Flow's 15 px)
+  expect(Math.abs(controls.left - 25)).toBeLessThanOrEqual(1);
+  expect(Math.abs(g.card.left - controls.left)).toBeLessThanOrEqual(1);
+});
+
+test("a neighbour that takes no room (display: none) is not measured as a box at the canvas's corner (12)", async ({
+  page,
+}) => {
+  await open(page, "/?e2e");
+  await stylesApplied(page);
+  await analyzedReference(page);
+  await page.getByTestId("minimap-toggle").click();
+  await expect(page.locator(".react-flow__minimap")).toHaveCount(1);
+  // (inline and important: the minimap's own `md:!block` is layered and would win over a style tag)
+  await page
+    .locator(".react-flow__minimap")
+    .evaluate((el) => (el as HTMLElement).style.setProperty("display", "none", "important"));
+  await openTraceCard(page);
+  await traced(page);
+  const g = await settledGeometry(page);
+  expect(g.others[".react-flow__minimap"], "no box: it takes no room").toBeNull();
+  expectClear(g, "minimap without a box");
+  // as tall as with no minimap at all: the card's bottom is 12 px above the zoom controls
+  expect(g.card.bottom - g.card.top).toBeGreaterThan(100);
+});
+
 test("a request that makes no calls says so", async ({ page }) => {
   await open(page, "/?e2e");
   await quickAdd(page, "Client");
@@ -1609,6 +1673,22 @@ test("a call into the cache is HIT or MISS, a hit row is highlighted and no othe
       els.map((el) => getComputedStyle(el.querySelector("[data-trace-result]")!).color),
     );
     for (const c of colors) expect(c, `${theme} result color`).not.toBe(err);
+    // the HIT label is in ink, as the highlighted row's text; the other labels are muted
+    const ink = await computed(page, "color", "var(--sf-ink)");
+    const muted = await computed(page, "color", "var(--sf-muted)");
+    const labels = await traceRowEls(page).evaluateAll((els) =>
+      els.map((el) => {
+        const label = el.querySelector("[data-trace-result]")!;
+        return { text: label.textContent, color: getComputedStyle(label).color };
+      }),
+    );
+    for (const l of labels) {
+      expect(l.color, `${theme} ${l.text} label`).toBe(l.text === "HIT" ? ink : muted);
+    }
+    expect(
+      labels.some((l) => l.text === "HIT"),
+      theme,
+    ).toBe(true);
   }
 });
 
@@ -1801,7 +1881,10 @@ test("during a live run the card asks for no trace from ticks, and injecting a f
     }
   }
 
-  // the run stops and its snapshot goes: the card is empty again, with no total and no rows
+  // the run stops and its snapshot goes: the card is empty again, with no total and no rows, and
+  // on request 2/10 neither arrow has a trace to walk to
+  await card.getByRole("button", { name: "Next request" }).click();
+  await expect(card.getByTestId("trace-index")).toHaveText("2/10");
   await openTab(page, "Simulate");
   await page
     .getByRole("region", { name: "Live traffic" })
@@ -1810,6 +1893,8 @@ test("during a live run the card asks for no trace from ticks, and injecting a f
   await expect(card.getByTestId("trace-empty")).toBeVisible();
   await expect(card.getByTestId("trace-total")).toHaveCount(0);
   await expect(card.locator("[data-trace-row]")).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Previous request" })).toBeDisabled();
+  await expect(card.getByRole("button", { name: "Next request" })).toBeDisabled();
 });
 
 test("on a read-only reference tab the card shows the reference's rows (20)", async ({ page }) => {
