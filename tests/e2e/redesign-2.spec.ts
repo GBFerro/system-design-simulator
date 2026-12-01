@@ -1068,6 +1068,26 @@ test("the toggle sits right after the minimap toggle, opens and closes the card,
   const [m, t] = await Promise.all([minimap.boundingBox(), toggle.boundingBox()]);
   expect(t!.x).toBeGreaterThanOrEqual(m!.x + m!.width);
   expect(Math.abs(t!.y + t!.height / 2 - (m!.y + m!.height / 2))).toBeLessThan(2);
+  // 6 px apart, centered, and dressed exactly like its neighbour
+  expect(Math.abs(t!.x - (m!.x + m!.width) - 6)).toBeLessThan(1);
+  expect(t!.height).toBe(m!.height);
+  const group = await styleOf(minimap.locator(".."), ["display", "align-items", "column-gap"]);
+  expect(group).toEqual({ display: "flex", "align-items": "center", "column-gap": "6px" });
+  const dress = [
+    "padding-left",
+    "padding-right",
+    "padding-top",
+    "padding-bottom",
+    "font-size",
+    "font-weight",
+    "border-top-left-radius",
+    "border-top-width",
+    "border-top-color",
+    "background-color",
+    "color",
+    "box-shadow",
+  ];
+  expect(await styleOf(toggle, dress)).toEqual(await styleOf(minimap, dress));
 
   await toggle.click();
   await expect(toggle).toHaveText("Hide trace");
@@ -1144,6 +1164,258 @@ test("the open card is a region named Traced request: a stage card, 14 px radius
   expect((await region.innerText()).trim()).toMatch(/^Traced request/);
   await expect(region.locator("canvas, svg")).toHaveCount(0);
   expect(await traceRowEls(page).count()).toBeGreaterThan(3);
+});
+
+/** Computed values of some CSS properties of the element a locator resolves to. */
+function styleOf(target: Locator, props: readonly string[]) {
+  return target.evaluate((el, names) => {
+    const s = getComputedStyle(el);
+    const out: Record<string, string> = {};
+    for (const n of names) out[n] = s.getPropertyValue(n);
+    return out;
+  }, props);
+}
+
+/** The width and height of the box a locator resolves to. */
+const sizeOf = (target: Locator) =>
+  target.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return { width: r.width, height: r.height, left: r.left, right: r.right };
+  });
+
+test("the card's structure: a 320 px flex column that clips, a header, a scrolling list and rows, down to their sizes and type (11)", async ({
+  page,
+}, testInfo) => {
+  testInfo.setTimeout(90_000);
+  await open(page, "/?e2e");
+  await stylesApplied(page);
+  await analyzedReference(page);
+  await openTraceCard(page);
+  await traced(page);
+  const card = traceCard(page);
+  // a request that hits the cache, so a HIT row exists
+  for (let i = 0; i < 9 && (await card.locator('[data-hit="true"]').count()) === 0; i++) {
+    const before = await tracesOf(page);
+    await card.getByRole("button", { name: "Next request" }).click();
+    await expect.poll(() => tracesOf(page)).toBe(before + 1);
+    await traced(page);
+    await page.waitForTimeout(300);
+  }
+  await expect(card.locator('[data-hit="true"]')).toHaveCount(1);
+  const line = await computed(page, "color", "var(--sf-line)");
+  const mono = /IBM Plex Mono/;
+  const soft = expect.soft;
+
+  // the card
+  const box = await sizeOf(card);
+  soft(box.width, "card width").toBe(320);
+  const host = await sizeOf(page.locator("[data-canvas-drop]"));
+  const cs = await styleOf(card, [
+    "position",
+    "z-index",
+    "display",
+    "flex-direction",
+    "overflow-x",
+    "overflow-y",
+    "max-width",
+  ]);
+  soft(cs.position, "card position").toBe("absolute");
+  soft(cs["z-index"], "card z-index").toBe("10");
+  soft(cs.display, "card display").toBe("flex");
+  soft(cs["flex-direction"], "card direction").toBe("column");
+  soft(cs["overflow-x"], "card overflow-x").toBe("hidden");
+  soft(cs["overflow-y"], "card overflow-y").toBe("hidden");
+  // it never grows past the canvas minus 30 px (a limit no window from 768 px up can reach)
+  soft(cs["max-width"], "card max-width").toBe("calc(100% - 30px)");
+  soft(host.width, "the canvas is wider than the card's limit").toBeGreaterThan(350);
+  // nothing of the canvas shows through its corner: the card is what is on top at its middle
+  const onTop = await card.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return !!hit && el.contains(hit);
+  });
+  soft(onTop, "the card is above the canvas").toBe(true);
+
+  // the header
+  const header = card.locator(":scope > div").first();
+  const hs = await styleOf(header, [
+    "display",
+    "align-items",
+    "flex-shrink",
+    "column-gap",
+    "padding-left",
+    "padding-right",
+    "padding-top",
+    "padding-bottom",
+    "border-bottom-width",
+    "border-bottom-style",
+    "border-bottom-color",
+  ]);
+  soft(hs.display, "header display").toBe("flex");
+  soft(hs["align-items"], "header align").toBe("center");
+  soft(hs["flex-shrink"], "header shrink").toBe("0");
+  soft(hs["column-gap"], "header gap").toBe("8px");
+  soft(hs["padding-left"], "header padding-left").toBe("12px");
+  soft(hs["padding-right"], "header padding-right").toBe("12px");
+  soft(hs["padding-top"], "header padding-top").toBe("8px");
+  soft(hs["padding-bottom"], "header padding-bottom").toBe("8px");
+  soft(parseFloat(hs["border-bottom-width"]), "header border").toBeGreaterThanOrEqual(1);
+  soft(hs["border-bottom-style"], "header border style").toBe("solid");
+  soft(hs["border-bottom-color"], "header border color").toBe(line);
+  const title = await styleOf(header.getByText("Traced request", { exact: true }), [
+    "font-size",
+    "font-weight",
+  ]);
+  soft(title["font-size"], "title size").toBe("12px");
+  soft(title["font-weight"], "title weight").toBe("600");
+  const total = await styleOf(card.getByTestId("trace-total"), ["font-size", "font-family"]);
+  soft(total["font-size"], "total size").toBe("11px");
+  soft(total["font-family"], "total font").toMatch(mono);
+
+  // the ‹ n/N › group sits at the header's right padding
+  const group = card.getByRole("group", { name: "Request number" });
+  const headerBox = await sizeOf(header);
+  const groupBox = await sizeOf(group);
+  soft(Math.abs(headerBox.right - 12 - groupBox.right), "group at the right padding").toBeLessThan(
+    1,
+  );
+  const gs = await styleOf(group, ["display", "align-items", "column-gap"]);
+  soft(gs.display, "group display").toBe("flex");
+  soft(gs["align-items"], "group align").toBe("center");
+  soft(gs["column-gap"], "group gap").toBe("4px");
+  const index = await styleOf(card.getByTestId("trace-index"), [
+    "min-width",
+    "text-align",
+    "font-size",
+    "font-family",
+    "font-variant-numeric",
+  ]);
+  soft(index["min-width"], "index min-width").toBe("34px");
+  soft(index["text-align"], "index align").toBe("center");
+  soft(index["font-size"], "index size").toBe("11px");
+  soft(index["font-family"], "index font").toMatch(mono);
+  soft(index["font-variant-numeric"], "index digits").toContain("tabular-nums");
+  const arrow = card.getByRole("button", { name: "Previous request" });
+  await expect(arrow).toHaveText("‹");
+  await expect(card.getByRole("button", { name: "Next request" })).toHaveText("›");
+  const arrowBox = await sizeOf(arrow);
+  soft([arrowBox.width, arrowBox.height], "arrow size").toEqual([24, 24]);
+  const arrowStyle = await styleOf(arrow, [
+    "display",
+    "align-items",
+    "justify-content",
+    "font-size",
+    "line-height",
+    "border-top-left-radius",
+    "opacity",
+  ]);
+  soft(arrowStyle.display, "arrow display").toBe("flex");
+  soft(arrowStyle["align-items"], "arrow align").toBe("center");
+  soft(arrowStyle["justify-content"], "arrow justify").toBe("center");
+  soft(arrowStyle["font-size"], "arrow glyph size").toBe("14px");
+  soft(arrowStyle["line-height"], "arrow line height").toBe("14px");
+  soft(parseFloat(arrowStyle["border-top-left-radius"]), "arrow radius").toBeGreaterThan(0);
+  // disabled (‹ at 1/10 or wherever it is not 1): dimmed
+  await expect(card.getByTestId("trace-index")).toBeVisible();
+  const prevDisabled = await arrow.isDisabled();
+  soft(parseFloat(arrowStyle.opacity), "arrow opacity").toBe(prevDisabled ? 0.4 : 1);
+
+  // the list
+  const list = card.getByTestId("trace-rows");
+  await expect(card.getByRole("list", { name: "Hops of the request" })).toHaveCount(1);
+  const ls = await styleOf(list, [
+    "overflow-y",
+    "flex-grow",
+    "min-height",
+    "padding-top",
+    "padding-bottom",
+  ]);
+  soft(ls["overflow-y"], "list overflow").toBe("auto");
+  soft(ls["flex-grow"], "list grow").toBe("1");
+  soft(ls["min-height"], "list min-height").toBe("0px");
+  soft(ls["padding-top"], "list padding-top").toBe("4px");
+  soft(ls["padding-bottom"], "list padding-bottom").toBe("4px");
+
+  // a row: the first (neutral) and the hit one
+  for (const which of ["first", "hit"] as const) {
+    const row = which === "first" ? traceRowEls(page).first() : card.locator('[data-hit="true"]');
+    const rs = await styleOf(row, [
+      "display",
+      "align-items",
+      "column-gap",
+      "padding-left",
+      "padding-right",
+      "padding-top",
+      "padding-bottom",
+      "font-size",
+    ]);
+    soft(rs.display, `${which} row display`).toBe("flex");
+    soft(rs["align-items"], `${which} row align`).toBe("center");
+    soft(rs["column-gap"], `${which} row gap`).toBe("8px");
+    soft(rs["padding-left"], `${which} row padding-left`).toBe("12px");
+    soft(rs["padding-right"], `${which} row padding-right`).toBe("12px");
+    soft(rs["padding-top"], `${which} row padding-top`).toBe("4px");
+    soft(rs["padding-bottom"], `${which} row padding-bottom`).toBe("4px");
+    soft(rs["font-size"], `${which} row size`).toBe("11px");
+
+    const circle = row.locator("[data-trace-circle]");
+    const cb = await sizeOf(circle);
+    soft([cb.width, cb.height], `${which} circle size`).toEqual([20, 20]);
+    const cc = await styleOf(circle, [
+      "display",
+      "align-items",
+      "justify-content",
+      "flex-shrink",
+      "border-top-left-radius",
+      "font-size",
+      "font-weight",
+      "font-family",
+    ]);
+    soft(cc.display, `${which} circle display`).toBe("flex");
+    soft(cc["align-items"], `${which} circle align`).toBe("center");
+    soft(cc["justify-content"], `${which} circle justify`).toBe("center");
+    soft(cc["flex-shrink"], `${which} circle shrink`).toBe("0");
+    soft(parseFloat(cc["border-top-left-radius"]), `${which} circle round`).toBeGreaterThanOrEqual(
+      10,
+    );
+    soft(cc["font-size"], `${which} circle size`).toBe("10px");
+    soft(cc["font-weight"], `${which} circle weight`).toBe("600");
+    soft(cc["font-family"], `${which} circle font`).toMatch(mono);
+
+    const rt = await styleOf(row.locator("[data-trace-route]"), [
+      "min-width",
+      "flex-grow",
+      "overflow-x",
+      "text-overflow",
+      "white-space",
+    ]);
+    soft(rt["min-width"], `${which} route min-width`).toBe("0px");
+    soft(rt["flex-grow"], `${which} route grow`).toBe("1");
+    soft(rt["overflow-x"], `${which} route overflow`).toBe("hidden");
+    soft(rt["text-overflow"], `${which} route ellipsis`).toBe("ellipsis");
+    soft(rt["white-space"], `${which} route wrap`).toBe("nowrap");
+
+    const rr = await styleOf(row.locator("[data-trace-result]"), [
+      "flex-shrink",
+      "font-size",
+      "font-family",
+      "font-weight",
+    ]);
+    soft(rr["flex-shrink"], `${which} result shrink`).toBe("0");
+    soft(rr["font-size"], `${which} result size`).toBe("10px");
+    soft(rr["font-family"], `${which} result font`).toMatch(mono);
+    // the highlighted label is bold; a plain READ is not
+    soft(rr["font-weight"], `${which} result weight`).toBe(which === "hit" ? "600" : "400");
+
+    const tm = row.locator("[data-trace-time]");
+    const tb = await sizeOf(tm);
+    soft(tb.width, `${which} time width`).toBe(52);
+    const ts = await styleOf(tm, ["flex-shrink", "text-align", "font-size", "font-family"]);
+    soft(ts["flex-shrink"], `${which} time shrink`).toBe("0");
+    soft(ts["text-align"], `${which} time align`).toBe("right");
+    soft(ts["font-size"], `${which} time size`).toBe("10px");
+    soft(ts["font-family"], `${which} time font`).toMatch(mono);
+  }
 });
 
 /** The boxes (viewport coordinates) the open card must not touch, by selector. */
@@ -1264,6 +1536,12 @@ test("the card's row list scrolls when its rows do not fit, and the card stays i
 }) => {
   await open(page, "/?e2e");
   await analyzedReference(page);
+  // the canvas does not start at the window's top: the card's `top` and `max-height` are relative to it
+  // (nor end at its bottom: the controls, and the card above them, rise with it)
+  await page.locator("[data-canvas-drop]").evaluate((el) => {
+    el.style.marginTop = "30px";
+    el.style.marginBottom = "20px";
+  });
   await page.getByTestId("minimap-toggle").click(); // the minimap leaves the card the least room
   await openTraceCard(page);
   await traced(page);
@@ -1448,7 +1726,7 @@ test("with a snapshot and no entry point the card says so (14)", async ({ page }
   await openTraceCard(page);
   const card = traceCard(page);
   await expect(card.getByText(NO_ENTRY_WARNING)).toBeVisible(COLD);
-  await expect(card.getByText(NO_ENTRY_WARNING)).toHaveText(
+  await expect(card.getByTestId("trace-no-entry")).toHaveText(
     "No entry point: connect a Client or an entry node",
   );
   await expect(card.locator("[data-trace-row]")).toHaveCount(0);
@@ -1493,35 +1771,50 @@ test("the card's left edge follows the zoom controls' wherever they are (12)", a
   await stylesApplied(page);
   await page.addStyleTag({ content: ".react-flow__controls { margin-left: 25px !important; }" });
   await analyzedReference(page);
+  // and the canvas itself is not at the window's edge: the card's `left` is relative to it
+  await page.locator("[data-canvas-drop]").evaluate((el) => (el.style.marginLeft = "40px"));
   await openTraceCard(page);
   await traced(page);
   const g = await settledGeometry(page);
   const controls = g.others[".react-flow__controls"]!;
-  // (the canvas is full-bleed on the stage: the style moved the controls off React Flow's 15 px)
-  expect(Math.abs(controls.left - 25)).toBeLessThanOrEqual(1);
+  // (the style moved the controls off React Flow's 15 px, and the margin moved the canvas by 40)
+  expect(Math.abs(controls.left - (25 + 40))).toBeLessThanOrEqual(1);
   expect(Math.abs(g.card.left - controls.left)).toBeLessThanOrEqual(1);
 });
 
-test("a neighbour that takes no room (display: none) is not measured as a box at the canvas's corner (12)", async ({
-  page,
-}) => {
-  await open(page, "/?e2e");
-  await stylesApplied(page);
-  await analyzedReference(page);
-  await page.getByTestId("minimap-toggle").click();
-  await expect(page.locator(".react-flow__minimap")).toHaveCount(1);
-  // (inline and important: the minimap's own `md:!block` is layered and would win over a style tag)
-  await page
-    .locator(".react-flow__minimap")
-    .evaluate((el) => (el as HTMLElement).style.setProperty("display", "none", "important"));
-  await openTraceCard(page);
-  await traced(page);
-  const g = await settledGeometry(page);
-  expect(g.others[".react-flow__minimap"], "no box: it takes no room").toBeNull();
-  expectClear(g, "minimap without a box");
-  // as tall as with no minimap at all: the card's bottom is 12 px above the zoom controls
-  expect(g.card.bottom - g.card.top).toBeGreaterThan(100);
-});
+for (const [name, css] of [
+  ["display: none", { display: "none" }],
+  ["no width", { width: "0px", "border-width": "0px", padding: "0px" }],
+  ["no height", { height: "0px", "border-width": "0px", padding: "0px" }],
+] as const) {
+  test(`a neighbour with ${name} takes no room: it is not measured as a box (12)`, async ({
+    page,
+  }) => {
+    await open(page, "/?e2e");
+    await stylesApplied(page);
+    await analyzedReference(page);
+    await page.getByTestId("minimap-toggle").click();
+    await expect(page.locator(".react-flow__minimap")).toHaveCount(1);
+    // (inline and important: the minimap's own `md:!block` is layered and would win over a style tag)
+    const raw = await page.locator(".react-flow__minimap").evaluate((el, props) => {
+      for (const [p, v] of Object.entries(props))
+        (el as HTMLElement).style.setProperty(p, v, "important");
+      const r = el.getBoundingClientRect();
+      return { width: r.width, height: r.height };
+    }, css);
+    // exactly one dimension is empty (or both, for display: none)
+    expect(raw.width === 0 || raw.height === 0, `${name}: ${JSON.stringify(raw)}`).toBe(true);
+    if (name === "no width") expect(raw.height).toBeGreaterThan(0);
+    if (name === "no height") expect(raw.width).toBeGreaterThan(0);
+    await openTraceCard(page);
+    await traced(page);
+    const g = await settledGeometry(page);
+    expect(g.others[".react-flow__minimap"], "no box: it takes no room").toBeNull();
+    expectClear(g, `minimap with ${name}`);
+    // as tall as with no minimap at all: the card's bottom is 12 px above the zoom controls
+    expect(g.card.bottom - g.card.top).toBeGreaterThan(100);
+  });
+}
 
 test("a request that makes no calls says so", async ({ page }) => {
   await open(page, "/?e2e");
@@ -1658,14 +1951,23 @@ test("a call into the cache is HIT or MISS, a hit row is highlighted and no othe
         hit: el.getAttribute("data-hit"),
         bg: getComputedStyle(el).backgroundColor,
         circle: getComputedStyle(el.querySelector("[data-trace-circle]")!).backgroundColor,
+        circleInk: getComputedStyle(el.querySelector("[data-trace-circle]")!).color,
       })),
     );
     expect(paint.length, theme).toBe(rows.length);
+    const accentInk = await computed(page, "color", "var(--sf-accent-ink)");
     for (const p of paint) {
       if (p.hit === "true") expect(p.bg, `${theme} hit row`).toBe(soft);
       else expect(p.bg, `${theme} ${p.kind} row`).not.toBe(soft);
       expect(p.circle, `${theme} ${p.kind} circle`).toBe(p.kind === "response" ? resp : req);
+      // the number on the circle is the ink that reads on the accent, not the page's ink
+      expect(p.circleInk, `${theme} ${p.kind} number`).toBe(accentInk);
     }
+    // only the hit row carries data-hit at all
+    expect(
+      rows.filter((r) => r.hit !== null).map((r) => r.hit),
+      `${theme} data-hit`,
+    ).toEqual(["true"]);
     expect(paint.filter((p) => p.hit === "true")).toHaveLength(1);
     // no result of a request that went well is painted as an error
     const err = await computed(page, "color", "var(--sf-err)");
@@ -1806,6 +2108,28 @@ test("a change to the design asks for one new trace (a param, a node, an edge's 
   await page.mouse.click(point.x, point.y);
   await page.getByLabel("Call rule").selectOption("fraction");
   await expectOneMore("an edge's rule");
+
+  // only the wiring: the call goes async (its response is deleted); no param or rule changes
+  const onEdge = await edgePointInto(page, "app-server");
+  await page.mouse.click(onEdge.x, onEdge.y, { button: "right" });
+  const menu = page.getByRole("menu", { name: "Canvas actions" });
+  await expect(menu).toBeVisible();
+  await menu.getByRole("menuitemradio", { name: "Async", exact: true }).click();
+  await expect(page.locator('.react-flow__edge[data-id^="ret:"]')).toHaveCount(2); // of 3
+  await expectOneMore("a call made async");
+
+  // only the structure's signature: a new component, then its name (no param, edge or rule moves)
+  await quickAdd(page, "Custom Component");
+  const custom = page.locator('.react-flow__node[data-id^="custom-"]');
+  await expect(custom).toHaveCount(1);
+  await expectOneMore("a custom component");
+  await custom.getByText("Custom Component", { exact: true }).dblclick();
+  const name = custom.locator("input");
+  await expect(name).toBeFocused();
+  await name.fill("Embeddings Store");
+  await name.press("Enter");
+  await expect(custom.getByText("Embeddings Store", { exact: true })).toBeVisible();
+  await expectOneMore("a rename");
 });
 
 test("during a live run the card asks for no trace from ticks, and injecting a fault asks for exactly one (19)", async ({
@@ -1869,6 +2193,7 @@ test("during a live run the card asks for no trace from ticks, and injecting a f
       els.map((el) => ({
         result: el.querySelector("[data-trace-result]")!.textContent,
         color: getComputedStyle(el.querySelector("[data-trace-result]")!).color,
+        weight: getComputedStyle(el.querySelector("[data-trace-result]")!).fontWeight,
       })),
     );
     expect(
@@ -1878,6 +2203,10 @@ test("during a live run the card asks for no trace from ticks, and injecting a f
     for (const c of colors) {
       if (c.result === "ERROR") expect(c.color, `${theme} ERROR`).toBe(err);
       else expect(c.color, `${theme} ${c.result}`).not.toBe(err);
+      // an ERROR is bold like a HIT; MISS and the plain labels are not
+      expect(c.weight, `${theme} ${c.result} weight`).toBe(
+        c.result === "ERROR" || c.result === "HIT" ? "600" : "400",
+      );
     }
   }
 
