@@ -1,15 +1,21 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { THEMES, type Theme } from "../theme-expected";
 import { SYSTEM_COMPONENTS } from "@/data/components";
+import { getConceptByComponentId } from "@/data/conceptLibrary";
+import { LESSONS, type LessonMetric } from "@/data/lessons";
+import { PROBLEMS } from "@/data/problems";
 import { isoArchetypeOf, isoTintOf } from "@/lib/iso";
+import { formatLessonMetric, formatSloTarget } from "@/lib/lessonFormat";
 import { INSTANCE_CARD_STEP } from "@/components/canvas/instanceGraph";
 import { TEXT_NODE_SIZE } from "@/lib/placement";
-import { STORE_VERSION } from "@/store/persistVersion";
+import { problemSlo } from "@/slo/slo";
+import { APP_STORAGE_KEY, STORE_VERSION } from "@/store/persistVersion";
 import { NO_ENTRY_WARNING } from "@/engine/constants";
 import {
   center,
   clickEmptyPane,
   connectSync,
+  currentStep,
   edgePoint,
   goToStep,
   open,
@@ -2278,4 +2284,843 @@ test("on a read-only reference tab the card shows the reference's rows (20)", as
   expect(rows.map((r) => r.route)).toEqual(arrows.map((a) => `${a.from} → ${a.to}`));
   expect(rows[0].route.startsWith("DNS →")).toBe(true);
   expect(rows.every((r) => r.at !== null)).toBe(true);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Slice 3: the lesson card (criteria 21-30)
+// ---------------------------------------------------------------------------------------------
+
+const LESSON = LESSONS["url-shortener"];
+const URL_SHORTENER = PROBLEMS.find((p) => p.id === "url-shortener")!;
+const TWITTER = PROBLEMS.find((p) => p.id === "twitter-feed")!;
+const label = (componentId: string) => SYSTEM_COMPONENTS.find((c) => c.id === componentId)!.label;
+
+test.describe("the lesson card", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+  test.describe.configure({ timeout: 60_000 });
+
+  const card = (page: Page) => page.getByTestId("lesson-card");
+  const metricLines = (page: Page) => card(page).locator('[data-lesson-change="metric"]');
+  /** The lesson is measured in the engine worker, which a loaded dev server is slow to start. */
+  const MEASURED = { timeout: 30_000 };
+  const back = (page: Page) => card(page).locator("[data-lesson-back]");
+  const next = (page: Page) => card(page).locator("[data-lesson-next]");
+  const flowNode = (page: Page, componentId: string) =>
+    page.locator(`.react-flow__node[data-id^="${componentId}-"]`);
+
+  /** The Lesson tab of the right panel, with the lesson measured (the numbers are on screen). */
+  async function openLesson(page: Page, { reference = false } = {}) {
+    await open(page, "/");
+    await stylesApplied(page);
+    if (reference) {
+      await page.getByTitle("Load reference solution").click();
+      await expect(page.locator(".react-flow__node").first()).toBeVisible();
+    }
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    await expect(card(page)).toBeVisible();
+    await expect(metricLines(page).first()).toBeVisible(MEASURED);
+  }
+
+  interface Line {
+    metric: string;
+    before?: number;
+    after: number;
+    text: string;
+  }
+
+  const lines = (page: Page): Promise<Line[]> =>
+    metricLines(page).evaluateAll((els) =>
+      els.map((el) => ({
+        metric: el.getAttribute("data-metric")!,
+        before: el.hasAttribute("data-before") ? Number(el.getAttribute("data-before")) : undefined,
+        after: Number(el.getAttribute("data-after")),
+        text: (el.textContent ?? "").replace(/\s+/g, " ").trim(),
+      })),
+    );
+
+  /** Every step's metric lines, walking Next to the last step. */
+  async function walk(page: Page): Promise<Line[][]> {
+    const all: Line[][] = [];
+    for (let i = 0; i < LESSON.steps.length; i++) {
+      await expect(card(page)).toContainText(`Step ${i + 1} of 5`);
+      await expect(metricLines(page).first()).toBeVisible(MEASURED);
+      all.push(await lines(page));
+      if (i < LESSON.steps.length - 1) await next(page).click();
+    }
+    return all;
+  }
+
+  const byMetric = (ls: Line[]) => new Map(ls.map((l) => [l.metric, l]));
+
+  // -----------------------------------------------------------------------------------------
+  // Criteria 22 and 23: the card
+  // -----------------------------------------------------------------------------------------
+
+  test("with the URL Shortener the card shows step 1 of 5, its anatomy and Back and Next", async ({
+    page,
+  }) => {
+    await openLesson(page);
+    await expect(card(page)).toContainText("Step 1 of 5");
+    const track = card(page).getByRole("list", { name: "Lesson steps" });
+    await expect(track.getByRole("listitem")).toHaveText([
+      "Problem",
+      "Technique",
+      "Technique",
+      "Failure",
+      "Summary",
+    ]);
+    await expect(back(page)).toBeDisabled();
+
+    for (let i = 0; i < LESSON.steps.length; i++) {
+      const step = LESSON.steps[i];
+      await expect(card(page)).toContainText(`Step ${i + 1} of 5`);
+      // exactly the current item is `aria-current="step"`
+      await expect(track.locator('[aria-current="step"]')).toHaveCount(1);
+      await expect(track.getByRole("listitem").nth(i)).toHaveAttribute("aria-current", "step");
+      // the track is filled up to the current step
+      await expect(track.locator('[data-reached="true"]')).toHaveCount(i + 1);
+      await expect(card(page).locator("[data-lesson-title]")).toHaveText(step.title);
+      await expect(card(page).locator("[data-lesson-narrative]")).toHaveText(step.narrative);
+      await expect(card(page).locator("[data-lesson-key-idea]")).toContainText(step.keyIdea);
+      await expect(card(page).getByText("What changed", { exact: true })).toBeVisible();
+      await expect(card(page).getByText("In the interview, say", { exact: true })).toBeVisible();
+      await expect(card(page).getByRole("checkbox")).toHaveCount(step.say.length);
+      for (let k = 0; k < step.say.length; k++)
+        await expect(card(page).getByRole("checkbox").nth(k)).toHaveAccessibleName(step.say[k]);
+      await expect(card(page).locator("[data-lesson-mistake]")).toHaveCount(step.mistake ? 1 : 0);
+      if (step.mistake)
+        await expect(card(page).locator("[data-lesson-mistake]")).toContainText(step.mistake);
+      if (i > 0) await expect(back(page)).toBeEnabled();
+      if (i < LESSON.steps.length - 1) {
+        await expect(next(page)).toBeEnabled();
+        await expect(next(page)).toHaveAccessibleName(`Next: ${LESSON.steps[i + 1].title}`);
+        await next(page).click();
+      } else {
+        await expect(next(page)).toBeDisabled();
+      }
+    }
+    // Back moves one step, all the way
+    for (let i = LESSON.steps.length - 1; i > 0; i--) {
+      await back(page).click();
+      await expect(card(page)).toContainText(`Step ${i} of 5`);
+    }
+    await expect(back(page)).toBeDisabled();
+  });
+
+  test("while the lesson is measured the list says Measuring", async ({ page }) => {
+    // hold every message to the engine worker back, so the measurement cannot finish at once
+    await page.addInitScript(() => {
+      const post = Worker.prototype.postMessage as (this: Worker, ...args: unknown[]) => void;
+      Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+        setTimeout(() => post.apply(this, args), 1500);
+      } as Worker["postMessage"];
+    });
+    await open(page, "/");
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    await expect(card(page).getByText("Measuring…")).toBeVisible();
+    await expect(metricLines(page)).toHaveCount(0);
+    await expect(metricLines(page).first()).toBeVisible({ timeout: 30_000 });
+    await expect(card(page).getByText("Measuring…")).toHaveCount(0);
+  });
+
+  test("each metric line carries its before and after, formatted, and chains from step to step", async ({
+    page,
+  }) => {
+    await openLesson(page);
+    const all = await walk(page);
+    const slo = problemSlo(URL_SHORTENER.requirements).latency.thresholdMs;
+
+    for (let i = 0; i < all.length; i++) {
+      // the step's own metrics, in its order
+      expect(all[i].map((l) => l.metric)).toEqual(LESSON.steps[i].metrics);
+      for (const l of all[i]) {
+        expect(Number.isFinite(l.after)).toBe(true);
+        expect(l.text).toContain(formatLessonMetric(l.metric as LessonMetric, l.after, "USD"));
+        if (l.before !== undefined) {
+          expect(Number.isFinite(l.before)).toBe(true);
+          expect(l.text).toContain(formatLessonMetric(l.metric as LessonMetric, l.before, "USD"));
+        }
+        // only the p99 line shows the problem's target
+        if (l.metric === "p99") expect(l.text).toContain(formatSloTarget(slo));
+        else expect(l.text).not.toContain("SLO target");
+      }
+    }
+
+    // step 1 has nothing to compare with
+    expect(all[0].every((l) => l.before === undefined)).toBe(true);
+
+    // steps 2, 3 and 4 read against the step before: what was after is now before
+    for (const i of [1, 2, 3]) {
+      const prev = byMetric(all[i - 1]);
+      for (const l of all[i]) {
+        const was = prev.get(l.metric);
+        if (!was) continue; // (the steps list different metrics: only what both show is chained)
+        expect(l.before, `step ${i + 1} ${l.metric}`).toBe(was.after);
+      }
+    }
+    // at least the latency, the errors and the throughput were chained on every one of them
+    for (const i of [1, 2, 3])
+      for (const m of ["p99", "errorRate", "throughput"])
+        expect(byMetric(all[i]).get(m)?.before, `step ${i + 1} ${m}`).toBeDefined();
+    // step 4 is the same graph as step 3, broken: the database takes more
+    const flushed = byMetric(all[3]).get("focusRps")!;
+    expect(flushed.after).toBeGreaterThan(flushed.before!);
+    expect(flushed.before).toBe(byMetric(all[2]).get("focusRps")!.after);
+
+    // step 5: before is step 1, after is step 3
+    const first = byMetric(all[0]);
+    const third = byMetric(all[2]);
+    for (const l of all[4]) {
+      if (first.has(l.metric))
+        expect(l.before, `step 5 ${l.metric}`).toBe(first.get(l.metric)!.after);
+      if (third.has(l.metric))
+        expect(l.after, `step 5 ${l.metric}`).toBe(third.get(l.metric)!.after);
+    }
+    expect(byMetric(all[4]).get("costMonthly")!.before).toBeDefined();
+  });
+
+  test("the structure lines name what a step adds, removes and resizes", async ({ page }) => {
+    await openLesson(page);
+    const structural = (kind: string) => card(page).locator(`[data-lesson-change="${kind}"]`);
+    // step 1: nothing to compare with
+    await expect(structural("added")).toHaveCount(0);
+    await expect(structural("removed")).toHaveCount(0);
+    await expect(structural("instances")).toHaveCount(0);
+    // step 2 adds the load balancer and resizes the app and database tiers
+    await next(page).click();
+    await expect(structural("added")).toHaveText([`Added ${label("load-balancer")}, 2 instances`]);
+    await expect(structural("removed")).toHaveCount(0);
+    await expect(structural("instances")).toHaveText([
+      `${label("app-server")}: 1 → 45 instances`,
+      `${label("nosql-db")}: 1 → 2 instances`,
+    ]);
+    // step 3 adds what the reference adds around them
+    await next(page).click();
+    await expect(structural("added")).toHaveCount(5);
+    await expect(structural("added").filter({ hasText: label("cache") })).toHaveCount(1);
+    await expect(structural("instances")).toHaveCount(0);
+    // step 4 breaks the same graph: nothing is added or removed
+    await next(page).click();
+    await expect(structural("added")).toHaveCount(0);
+    await expect(structural("instances")).toHaveCount(0);
+    // step 5 is read against step 1
+    await next(page).click();
+    await expect(structural("added")).toHaveCount(6);
+    await expect(structural("instances")).toHaveCount(2);
+  });
+
+  test("the cost line follows the display currency", async ({ page }) => {
+    await page.addInitScript(
+      ({ key, version }) => {
+        if (!localStorage.getItem(key))
+          localStorage.setItem(
+            key,
+            JSON.stringify({ state: { step: "design", currency: "BRL" }, version }),
+          );
+      },
+      { key: APP_STORAGE_KEY, version: STORE_VERSION },
+    );
+    await openLesson(page);
+    const cost = byMetric(await lines(page)).get("costMonthly")!;
+    expect(cost.text).toContain(formatLessonMetric("costMonthly", cost.after, "BRL"));
+    expect(cost.text).toContain("R$");
+    // the summary reads the cost against step 1: both figures are in the currency
+    for (let i = 0; i < 4; i++) await next(page).click();
+    await expect(card(page)).toContainText("Step 5 of 5");
+    const summary = byMetric(await lines(page)).get("costMonthly")!;
+    expect(summary.before).toBeDefined();
+    expect(summary.text).toContain(formatLessonMetric("costMonthly", summary.before!, "BRL"));
+    expect(summary.text).toContain(formatLessonMetric("costMonthly", summary.after, "BRL"));
+    expect(summary.text).not.toMatch(/(^|[^R])\$\d/); // no dollar figure
+  });
+
+  // -----------------------------------------------------------------------------------------
+  // Criterion 21: the tab and where it opens
+  // -----------------------------------------------------------------------------------------
+
+  test("a step change opens the Lesson tab first in Design, Simulate and Failures, a page load keeps Props", async ({
+    page,
+  }) => {
+    await open(page, "/", "problem");
+    for (const step of ["design", "simulate", "failures"] as const) {
+      await goToStep(page, step);
+      await expect(page.locator('[role="tab"][aria-selected="true"]').first()).toHaveText(
+        /^Lesson/,
+      );
+      await expect(card(page)).toBeVisible();
+      // it is also the first one on screen (the tabs' order is visual, set by CSS)
+      const lefts = await page
+        .getByRole("tablist")
+        .filter({ has: page.getByRole("tab", { name: "Lesson" }) })
+        .getByRole("tab")
+        .evaluateAll((tabs) =>
+          tabs.map((t) => ({ name: t.textContent, left: t.getBoundingClientRect().left })),
+        );
+      expect(lefts.length).toBeGreaterThan(2);
+      const lesson = lefts.find((t) => t.name === "Lesson")!;
+      for (const other of lefts.filter((t) => t !== lesson))
+        expect(lesson.left, `${step}: Lesson before ${other.name}`).toBeLessThan(other.left);
+    }
+    await goToStep(page, "evaluate");
+    await expect(page.getByRole("tab", { name: "Lesson" })).toHaveCount(0);
+    // Back from Evaluate opens it again
+    await goToStep(page, "failures");
+    await expect(page.getByRole("tab", { name: "Lesson" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    // a reload keeps today's opening tab
+    await page.reload();
+    await expect(page.locator(".react-flow")).toBeVisible();
+    expect(await currentStep(page)).toBe("failures");
+    await expect(page.locator('[role="tab"][aria-selected="true"]').first()).toHaveText(/^Props/);
+  });
+
+  // -----------------------------------------------------------------------------------------
+  // Criteria 26 and 28: changing step changes only what is visible; nothing is persisted
+  // -----------------------------------------------------------------------------------------
+
+  const storage = (page: Page) =>
+    page.evaluate(() => JSON.stringify(Object.entries(localStorage).sort()));
+
+  test("going through every step changes no graph, undo entry, saved data, fault or live run", async ({
+    page,
+  }) => {
+    await open(page, "/");
+    await quickAdd(page, "Client");
+    await quickAdd(page, "App Server");
+    const nodes = page.locator(".react-flow__node");
+    await expect(nodes).toHaveCount(2);
+    const undo = page.getByRole("button", { name: "Undo", exact: true });
+    await expect(undo).toBeEnabled();
+
+    // a live run with a fault in it
+    await goToStep(page, "simulate");
+    await page.getByRole("button", { name: "Simulate", exact: true }).first().click();
+    const live = page.getByRole("group", { name: "Live simulation" });
+    await expect(live.getByRole("button", { name: "Pause live traffic" })).toBeVisible();
+    await goToStep(page, "failures");
+    await openTab(page, /Chaos/);
+    const panel = page.getByTestId("chaos-panel");
+    await panel.getByRole("button", { name: "Kill node" }).click();
+    await panel.getByTestId("chaos-target").selectOption({ label: "App Server" });
+    await panel.getByRole("checkbox", { name: "Heal automatically" }).uncheck();
+    const inject = panel.getByTestId("chaos-inject");
+    await inject.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await inject.click();
+    await expect(
+      panel.getByTestId("chaos-active").getByText("Kill node · App Server"),
+    ).toBeVisible();
+    const faults = () => page.getByTestId("chaos-timeline").getByText("Kill node · App Server");
+    await expect(faults()).toHaveCount(1);
+
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    await expect(metricLines(page).first()).toBeVisible(MEASURED);
+    const clock = () =>
+      page.evaluate(() => {
+        const s = (
+          window as unknown as {
+            __runtimeStore: { getState: () => { simTimeSec: number; playback: string } };
+          }
+        ).__runtimeStore.getState();
+        return { t: s.simTimeSec, playback: s.playback };
+      });
+    const before = { storage: await storage(page), run: await clock() };
+    expect(before.run.playback).toBe("running");
+
+    for (let i = 0; i < 4; i++) await next(page).click();
+    await expect(card(page)).toContainText("Step 5 of 5");
+    for (let i = 0; i < 4; i++) await back(page).click();
+    await expect(card(page)).toContainText("Step 1 of 5");
+
+    // the failure step's fault was measured off the canvas: the run still holds the one fault
+    await expect(faults()).toHaveCount(1);
+    await expect(page.getByRole("tab", { name: /Chaos/ })).toContainText("1");
+    expect(await storage(page)).toBe(before.storage);
+    const after = await clock();
+    expect(after.playback).toBe("running"); // not paused, stopped or reset
+    expect(after.t).toBeGreaterThanOrEqual(before.run.t);
+    await expect(nodes).toHaveCount(2);
+    // exactly the two adds are on the undo stack: two undos empty it, a third entry would remain
+    await undo.click();
+    await undo.click();
+    await expect(nodes).toHaveCount(0);
+    await expect(undo).toBeDisabled();
+  });
+
+  test("the step and the ticks are not persisted: a reload, or another problem, starts at step 1", async ({
+    page,
+  }) => {
+    await openLesson(page);
+    const stored = await storage(page);
+    await card(page).getByRole("checkbox").first().check();
+    await next(page).click();
+    await next(page).click();
+    await card(page).getByRole("checkbox").nth(1).check();
+    await expect(card(page)).toContainText("Step 3 of 5");
+    expect(await storage(page)).toBe(stored);
+
+    // a tab switch inside the panel keeps the step
+    await page.getByRole("tab", { name: "Props" }).click();
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    await expect(card(page)).toContainText("Step 3 of 5");
+    await expect(card(page).getByRole("checkbox").nth(1)).toBeChecked();
+
+    // another problem and back
+    await chooseProblem(page, TWITTER.title);
+    await expect(page.getByTestId("lesson-fallback")).toBeVisible();
+    await chooseProblem(page, URL_SHORTENER.title);
+    await expect(card(page)).toContainText("Step 1 of 5");
+    await expect(card(page).getByRole("checkbox").first()).not.toBeChecked();
+    await next(page).click();
+    await next(page).click();
+    await expect(card(page).getByRole("checkbox").nth(1)).not.toBeChecked();
+
+    // a reload
+    await page.reload();
+    await expect(page.locator(".react-flow")).toBeVisible();
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    await expect(card(page)).toContainText("Step 1 of 5");
+    for (const box of await card(page).getByRole("checkbox").all())
+      await expect(box).not.toBeChecked();
+  });
+
+  test("ticks stay with their step while the lesson moves", async ({ page }) => {
+    await openLesson(page);
+    await card(page).getByRole("checkbox").first().check();
+    await next(page).click();
+    await expect(card(page).getByRole("checkbox").first()).not.toBeChecked();
+    // a tick of the second step is that step's, and shows there
+    await card(page).getByRole("checkbox").nth(2).check();
+    await back(page).click();
+    await expect(card(page).getByRole("checkbox").first()).toBeChecked();
+    await expect(card(page).getByRole("checkbox").nth(1)).not.toBeChecked();
+    await expect(card(page).getByRole("checkbox").nth(2)).not.toBeChecked();
+    await next(page).click();
+    await expect(card(page).getByRole("checkbox").nth(2)).toBeChecked();
+    await expect(card(page).getByRole("checkbox").first()).not.toBeChecked();
+    await back(page).click();
+    // a tick can be taken back
+    await card(page).getByRole("checkbox").first().uncheck();
+    await expect(card(page).getByRole("checkbox").first()).not.toBeChecked();
+  });
+
+  test("the measurement is kept for the open problem: reopening the tab asks the worker nothing", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const post = Worker.prototype.postMessage as (this: Worker, ...args: unknown[]) => void;
+      (window as unknown as { __posts: number }).__posts = 0;
+      Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+        (window as unknown as { __posts: number }).__posts++;
+        post.apply(this, args);
+      } as Worker["postMessage"];
+    });
+    await openLesson(page);
+    const posts = () => page.evaluate(() => (window as unknown as { __posts: number }).__posts);
+    const measured = await posts();
+    expect(measured).toBeGreaterThan(0);
+    await page.getByRole("tab", { name: "Props" }).click();
+    await expect(card(page)).toHaveCount(0);
+    // watch the page for a "Measuring…" showing, even for one frame
+    await page.evaluate(() => {
+      const seen = window as unknown as { __measuringSeen: boolean };
+      seen.__measuringSeen = false;
+      new MutationObserver(() => {
+        if (document.body.textContent?.includes("Measuring…")) seen.__measuringSeen = true;
+      }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    });
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    // the numbers are there at once, with no second measuring
+    await expect(metricLines(page).first()).toBeVisible({ timeout: 250 });
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __measuringSeen: boolean }).__measuringSeen,
+      ),
+    ).toBe(false);
+    await next(page).click();
+    await expect(metricLines(page).first()).toBeVisible();
+    expect(await posts()).toBe(measured);
+  });
+
+  // -----------------------------------------------------------------------------------------
+  // Criterion 27: Show on canvas
+  // -----------------------------------------------------------------------------------------
+
+  const focusButton = (page: Page) => card(page).locator("[data-lesson-focus]");
+
+  /** Where the canvas is not covered: no stage card over the node's box, all of it inside the canvas. */
+  const clearOfCards = (page: Page, selector: string) =>
+    page.evaluate((sel) => {
+      const box = document.querySelector(sel)!.getBoundingClientRect();
+      const canvas = document.querySelector(".react-flow")!.getBoundingClientRect();
+      const inside =
+        box.left >= canvas.left &&
+        box.right <= canvas.right &&
+        box.top >= canvas.top &&
+        box.bottom <= canvas.bottom;
+      const covered = [...document.querySelectorAll("[data-stage-card]")].some((c) => {
+        const r = c.getBoundingClientRect();
+        return (
+          r.width > 0 &&
+          r.height > 0 &&
+          box.left < r.right &&
+          box.right > r.left &&
+          box.top < r.bottom &&
+          box.bottom > r.top
+        );
+      });
+      return inside && !covered;
+    }, selector);
+
+  const viewportTransform = (page: Page) =>
+    page.evaluate(() => {
+      const m = new DOMMatrix(
+        getComputedStyle(document.querySelector(".react-flow__viewport")!).transform,
+      );
+      return { x: m.e, y: m.f, zoom: m.a };
+    });
+
+  const nodeSelector = (componentId: string) => `.react-flow__node[data-id^="${componentId}-"]`;
+
+  /**
+   * Click Show on canvas and read the viewport on every frame that follows, all inside the page (a
+   * round trip to the test would take longer than the glide itself).
+   */
+  const clickAndWatchViewport = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<{
+          start: { x: number; y: number; zoom: number };
+          frames: { t: number; x: number; y: number; zoom: number }[];
+        }>((resolve) => {
+          const read = () => {
+            const m = new DOMMatrix(
+              getComputedStyle(document.querySelector(".react-flow__viewport")!).transform,
+            );
+            return { x: m.e, y: m.f, zoom: m.a };
+          };
+          const start = read();
+          (document.querySelector("[data-lesson-focus]") as HTMLElement).click();
+          const frames: { t: number; x: number; y: number; zoom: number }[] = [];
+          const t0 = performance.now();
+          const tick = () => {
+            frames.push({ t: performance.now() - t0, ...read() });
+            if (performance.now() - t0 < 600) requestAnimationFrame(tick);
+            else resolve({ start, frames });
+          };
+          requestAnimationFrame(tick);
+        }),
+    );
+
+  /** Pan the canvas until the node is off the part of the canvas the cards leave. */
+  async function panAway(page: Page, selector: string) {
+    for (let drag = 0; drag < 5 && (await clearOfCards(page, selector)); drag++) {
+      const spot = await page.evaluate(() => {
+        const flow = document.querySelector(".react-flow")!.getBoundingClientRect();
+        for (let x = flow.left + 8; x < flow.right; x += 24)
+          for (let y = flow.top + 8; y < flow.bottom; y += 24) {
+            const hit = document.elementFromPoint(x, y);
+            if (hit?.classList.contains("react-flow__pane")) return { x, y };
+          }
+        return null;
+      });
+      if (!spot) throw new Error("no empty spot on the canvas pane");
+      // (the canvas pans on scroll)
+      await page.mouse.move(spot.x, spot.y);
+      await page.mouse.wheel(700, -500);
+      await page.waitForTimeout(100);
+    }
+    expect(await clearOfCards(page, selector)).toBe(false);
+  }
+
+  test("Show on canvas frames the focus node without a selection or undo change; disabled with a hint when the canvas lacks it", async ({
+    page,
+  }) => {
+    await openLesson(page);
+    // an empty canvas has no node of the step's focus component
+    await expect(focusButton(page)).toBeDisabled();
+    await expect(card(page).getByText("Not on this canvas")).toBeVisible();
+
+    // a canvas with it: the reference holds the app server and the database
+    await page.getByTitle("Load reference solution").click();
+    await expect(flowNode(page, "app-server")).toBeVisible();
+    await expect(focusButton(page)).toBeEnabled();
+    await expect(card(page).getByText("Not on this canvas")).toHaveCount(0);
+
+    await flowNode(page, "cache").click();
+    await expect(flowNode(page, "cache")).toHaveClass(/\bselected\b/);
+    const selected = () =>
+      page
+        .locator(".react-flow__node.selected")
+        .evaluateAll((els) => els.map((e) => e.getAttribute("data-id")));
+    const undo = page.getByRole("button", { name: "Undo", exact: true });
+    const picked = await selected();
+    const undoDisabled = await undo.isDisabled();
+    const stored = await storage(page);
+
+    const appServer = nodeSelector("app-server");
+    await panAway(page, appServer);
+    const moved = await viewportTransform(page);
+    await focusButton(page).click();
+    await expect.poll(() => clearOfCards(page, appServer)).toBe(true);
+    expect(await viewportTransform(page)).not.toEqual(moved);
+    // one node is framed at 1:1 at most (the canvas's own first fit)
+    expect((await viewportTransform(page)).zoom).toBeCloseTo(1, 2);
+    expect(await selected()).toEqual(picked);
+    expect(await undo.isDisabled()).toBe(undoDisabled);
+    expect(await storage(page)).toBe(stored);
+
+    // step 2's focus is the database
+    await next(page).click();
+    const database = nodeSelector("nosql-db");
+    await panAway(page, database);
+    await focusButton(page).click();
+    await expect.poll(() => clearOfCards(page, database)).toBe(true);
+    expect(await selected()).toEqual(picked);
+  });
+
+  test("Show on canvas is disabled when only the focus component is missing", async ({ page }) => {
+    await open(page, "/");
+    await quickAdd(page, "App Server");
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    await expect(metricLines(page).first()).toBeVisible(MEASURED);
+    // step 1's focus is the app server, step 2's the database
+    await expect(focusButton(page)).toBeEnabled();
+    await next(page).click();
+    await expect(focusButton(page)).toBeDisabled();
+    await expect(card(page).getByText("Not on this canvas")).toBeVisible();
+    await expect(focusButton(page)).toHaveAccessibleDescription("Not on this canvas");
+    await back(page).click();
+    await expect(focusButton(page)).toBeEnabled();
+    await expect(card(page).getByText("Not on this canvas")).toHaveCount(0);
+  });
+
+  test("Show on canvas frames all the instance cards of an expanded node", async ({ page }) => {
+    await open(page, "/");
+    await page.getByTitle("Load reference solution").click();
+    await flowNode(page, "app-server")
+      .getByRole("button", { name: "Show the 45 instances" })
+      .click();
+    await expect(page.getByTestId("instance-card")).toHaveCount(5);
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    await expect(metricLines(page).first()).toBeVisible(MEASURED);
+    const firstCard = '.react-flow__node[data-id^="inst:"][data-id$=":0"]';
+    const lastCard = '.react-flow__node[data-id^="inst:"][data-id$=":4"]';
+    await panAway(page, firstCard);
+    await focusButton(page).click();
+    await expect.poll(() => clearOfCards(page, firstCard)).toBe(true);
+    await expect.poll(() => clearOfCards(page, lastCard)).toBe(true);
+  });
+
+  test("reduced motion: Show on canvas moves the view at once", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openLesson(page, { reference: true });
+    await panAway(page, nodeSelector("app-server"));
+    const { start, frames } = await clickAndWatchViewport(page);
+    const last = frames[frames.length - 1];
+    expect({ x: last.x, y: last.y }).not.toEqual({ x: start.x, y: start.y }); // it moved
+    // a glide would be half way 150 ms after the click: the first frame from then on is there
+    const later = frames.find((f) => f.t >= 150)!;
+    expect(later.x).toBeCloseTo(last.x, 1);
+    expect(later.y).toBeCloseTo(last.y, 1);
+    expect(later.zoom).toBeCloseTo(last.zoom, 3);
+  });
+
+  test("without reduced motion Show on canvas glides there", async ({ page }) => {
+    await openLesson(page, { reference: true });
+    await panAway(page, nodeSelector("app-server"));
+    const { frames } = await clickAndWatchViewport(page);
+    const last = frames[frames.length - 1];
+    // a frame 40 to 200 ms after the click is still on its way (the glide takes 300 ms)
+    const during = frames.find((f) => f.t >= 40)!;
+    expect(during.t).toBeLessThan(200);
+    expect(Math.abs(during.x - last.x) + Math.abs(during.y - last.y)).toBeGreaterThan(5);
+  });
+
+  // -----------------------------------------------------------------------------------------
+  // Criterion 29: the fallback
+  // -----------------------------------------------------------------------------------------
+
+  async function chooseProblem(page: Page, title: string) {
+    await page.getByTestId("problem-selector").click();
+    await page.getByRole("button", { name: title, exact: true }).click();
+  }
+
+  const fallback = (page: Page) => page.getByTestId("lesson-fallback");
+
+  /** The items of the list under a heading of the fallback. */
+  const listUnder = (page: Page, heading: string) =>
+    fallback(page).locator(`section:has(> h4:text-is("${heading}")) li`);
+
+  test("any other problem shows its hints, and the selected component's concept", async ({
+    page,
+  }) => {
+    await open(page, "/");
+    await chooseProblem(page, TWITTER.title);
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    await expect(fallback(page)).toBeVisible();
+    await expect(card(page)).toHaveCount(0);
+    // nothing selected: the hints and the prompt
+    await expect(
+      fallback(page).getByText("Select a component to see what to say about it"),
+    ).toBeVisible();
+    await expect(fallback(page).getByText("When to use", { exact: true })).toHaveCount(0);
+    await expect(listUnder(page, "Hints")).toHaveCount(TWITTER.hints.length);
+    for (const hint of TWITTER.hints) {
+      await expect(fallback(page)).toContainText(hint.title);
+      await expect(fallback(page)).toContainText(hint.content);
+    }
+    await expect(fallback(page).getByText("No hints for this problem yet")).toHaveCount(0);
+
+    // a selected component: its concept's three lists
+    await quickAdd(page, label("cache"));
+    const cacheNode = page.locator(".react-flow__node").first();
+    await expect(cacheNode).toBeVisible();
+    // a component on the canvas that nothing selected is not the selected component
+    await clickEmptyPane(page);
+    await expect(cacheNode).not.toHaveClass(/\bselected\b/);
+    await expect(
+      fallback(page).getByText("Select a component to see what to say about it"),
+    ).toBeVisible();
+    await expect(fallback(page).getByText("When to use", { exact: true })).toHaveCount(0);
+    await cacheNode.click();
+    await expect(cacheNode).toHaveClass(/\bselected\b/);
+    const concept = getConceptByComponentId("cache")!;
+    await expect(listUnder(page, "When to use")).toHaveText(concept.whenToUse);
+    await expect(listUnder(page, "Key trade-offs")).toHaveText(concept.keyTradeoffs);
+    await expect(listUnder(page, "In the interview, say")).toHaveText(concept.interviewTips);
+    await expect(listUnder(page, "Hints")).toHaveCount(TWITTER.hints.length);
+    await expect(
+      fallback(page).getByText("Select a component to see what to say about it"),
+    ).toHaveCount(0);
+  });
+
+  test("a selected component without a concept says so, and the hints stay", async ({ page }) => {
+    await open(page, "/");
+    await chooseProblem(page, TWITTER.title);
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    await expect(fallback(page)).toContainText(TWITTER.title);
+    await quickAdd(page, label("custom"));
+    const node = page.locator(".react-flow__node").first();
+    await node.click();
+    await expect(node).toHaveClass(/\bselected\b/);
+    await expect(
+      fallback(page).getByText(`There is no concept for ${label("custom")} yet.`),
+    ).toBeVisible();
+    await expect(fallback(page).getByText("When to use", { exact: true })).toHaveCount(0);
+    await expect(listUnder(page, "Hints")).toHaveCount(TWITTER.hints.length);
+  });
+
+  test("the fallback works on a read-only reference", async ({ page }) => {
+    await open(page, "/");
+    await chooseProblem(page, TWITTER.title);
+    await page.getByTitle("Load reference solution").click();
+    await expect(page.getByText("Read-only reference")).toBeVisible();
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    await expect(fallback(page)).toBeVisible();
+    await flowNode(page, "cache").click();
+    await expect(listUnder(page, "When to use")).toHaveText(
+      getConceptByComponentId("cache")!.whenToUse,
+    );
+  });
+
+  test("the lesson works on a read-only reference", async ({ page }) => {
+    await openLesson(page, { reference: true });
+    await expect(page.getByText("Read-only reference")).toBeVisible();
+    await next(page).click();
+    await expect(card(page)).toContainText("Step 2 of 5");
+    await expect(focusButton(page)).toBeEnabled();
+  });
+
+  test("a custom problem has no hints and says so", async ({ page }) => {
+    await page.addInitScript(
+      ({ app, custom, version }) => {
+        localStorage.setItem(
+          custom,
+          JSON.stringify({
+            state: {
+              problems: [
+                {
+                  id: "custom-e2e",
+                  title: "My Own Problem",
+                  difficulty: "Easy",
+                  description: "A problem of my own.",
+                  requirements: {
+                    readsPerSec: 100,
+                    writesPerSec: 10,
+                    storageGB: 1,
+                    latencyMs: 200,
+                    users: "1K",
+                  },
+                  constraints: [],
+                  tags: [],
+                  createdAt: "2026-01-01T00:00:00.000Z",
+                },
+              ],
+            },
+            version,
+          }),
+        );
+        localStorage.setItem(
+          app,
+          JSON.stringify({ state: { step: "design", selectedProblemId: "custom-e2e" }, version }),
+        );
+      },
+      { app: APP_STORAGE_KEY, custom: "systemsim-custom-problems", version: STORE_VERSION },
+    );
+    await open(page, "/");
+    await expect(page.getByTestId("problem-selector")).toContainText("My Own Problem");
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    await expect(fallback(page)).toBeVisible();
+    await expect(fallback(page).getByText("No hints for this problem yet")).toBeVisible();
+    await expect(listUnder(page, "Hints")).toHaveCount(0);
+  });
+
+  // -----------------------------------------------------------------------------------------
+  // Criterion 30: reduced motion
+  // -----------------------------------------------------------------------------------------
+
+  const motion = (root: Locator) =>
+    root.evaluate((el) =>
+      [el, ...el.querySelectorAll("*")].map((e) => {
+        const s = getComputedStyle(e);
+        return { animation: s.animationName, transition: s.transitionDuration };
+      }),
+    );
+
+  test("reduced motion: changing step plays no transition and no animation", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openLesson(page);
+    for (let round = 0; round < 3; round++) {
+      const seen = await motion(card(page));
+      expect(seen.length).toBeGreaterThan(20);
+      expect(seen.filter((m) => m.animation !== "none")).toEqual([]);
+      expect(seen.filter((m) => m.transition.split(",").some((d) => d.trim() !== "0s"))).toEqual(
+        [],
+      );
+      expect(await clickNextAndCountAnimations(page), `step ${round + 2}`).toBe(0);
+    }
+  });
+
+  /** Press Next in the page and count what the card runs on the next frame. */
+  const clickNextAndCountAnimations = (page: Page) =>
+    page.evaluate(async () => {
+      const card = document.querySelector('[data-testid="lesson-card"]')!;
+      (card.querySelector("[data-lesson-next]") as HTMLElement).click();
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      return card.getAnimations({ subtree: true }).length;
+    });
+
+  test("control: without reduced motion the card does animate a step change", async ({ page }) => {
+    await openLesson(page);
+    // every step change replays the body's fade-in
+    expect(await clickNextAndCountAnimations(page)).toBeGreaterThan(0);
+    await expect(card(page)).toContainText("Step 2 of 5");
+    await page.waitForTimeout(400);
+    expect(await clickNextAndCountAnimations(page)).toBeGreaterThan(0);
+    const seen = await motion(card(page));
+    expect(seen.some((m) => m.animation !== "none")).toBe(true);
+    expect(seen.some((m) => m.transition.split(",").some((d) => d.trim() !== "0s"))).toBe(true);
+  });
 });

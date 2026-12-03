@@ -27,9 +27,9 @@ describe("the step of free mode", () => {
       app().nextStep();
       opened.push(app().activeRightTab);
     }
-    expect(opened).toEqual(["properties", "simulation", "chaos", "score"]);
+    expect(opened).toEqual(["lesson", "lesson", "lesson", "score"]);
     app().backStep();
-    expect(app().activeRightTab).toBe("chaos");
+    expect(app().activeRightTab).toBe("lesson");
   });
 
   it("Back goes to the previous step and stops at the first (WIZ-03, WIZ-04)", () => {

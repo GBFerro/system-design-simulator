@@ -744,6 +744,20 @@ path[data-drawing] {
 .dock-plus {
   animation: dock-plus 700ms var(--sf-ease-move) forwards;
 }
+/* The lesson card (redesign phase 2, slice 3): a step's body fades in when the step changes. */
+@keyframes lesson-step-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+[data-lesson-body] {
+  animation: lesson-step-in var(--sf-dur-confirm) var(--sf-ease-enter);
+}
 
 /* Respect users who prefer reduced motion (a11y) — collapse all animation
    to near-instant while keeping final states intact. */
@@ -766,5 +780,11 @@ path[data-drawing] {
   [data-testid="cost-mini"][data-flash],
   path[data-drawing] {
     animation: none !important;
+  }
+  /* (a lesson step plays no transition at all: 0s, not the 0.01ms above) */
+  [data-lesson-card],
+  [data-lesson-card] * {
+    animation: none !important;
+    transition: none !important;
   }
 }

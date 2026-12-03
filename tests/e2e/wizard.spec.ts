@@ -18,9 +18,9 @@ const tabs = (page: Page) =>
 const palette = (page: Page) => page.getByTestId("stage-dock");
 
 const TABS_BY_STEP: Record<string, string[]> = {
-  design: ["Props", "Flow"],
-  simulate: ["Simulate", "Flow", "Props"],
-  failures: ["Chaos", "SLO", "Props"],
+  design: ["Lesson", "Props", "Flow"],
+  simulate: ["Lesson", "Simulate", "Flow", "Props"],
+  failures: ["Lesson", "Chaos", "SLO", "Props"],
   evaluate: ["Score", "Advisor", "Cost", "Trade-offs", "Props"],
 };
 
