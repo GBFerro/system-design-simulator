@@ -186,7 +186,7 @@ export const LESSONS: Record<string, Lesson> = {
         kind: "technique",
         title: "Put a cache in front of the database",
         narrative:
-          "Reads dominate and a short code almost never changes, so they are ideal to cache. This design is the reference solution of the problem. The app server asks the cache first and only on a miss reads the database, which is a look-aside cache. Writes still go to the database. Most reads now stop at the cache, so the database serves the writes plus the misses. The reference also adds supporting components: a rate limiter against abuse, an ID generator for unique codes, a CDN and monitoring off the request path.",
+          "Reads dominate and a short code almost never changes, so they are ideal to cache. This design is the reference solution of the problem. The app server asks the cache first and only on a miss reads the database, which is a look-aside cache. Writes still go to the database. Most reads now stop at the cache, so the database serves the writes plus the misses. The reference also adds supporting components: a rate limiter against abuse, an ID generator for unique codes, a CDN at the edge and monitoring off the request path.",
         keyIdea:
           "A cache pays off when reads dominate and the data changes rarely. A good hit rate takes most reads off the database, so it serves the writes plus the misses.",
         say: [

@@ -2308,6 +2308,16 @@ test.describe("the lesson card", () => {
   const MEASURED = { timeout: 30_000 };
   const back = (page: Page) => card(page).locator("[data-lesson-back]");
   const next = (page: Page) => card(page).locator("[data-lesson-next]");
+  /**
+   * One text tone: the element is on screen (exactly one match), and its colour is the design's
+   * `--z-<token>` in the theme on show. Soft, so one run names every tone that is wrong.
+   */
+  async function tone(page: Page, name: string, el: Locator, token: string) {
+    await expect.soft(el, `${name} is on screen`).toBeVisible();
+    const want = await computed(page, "color", `var(--z-${token})`);
+    await expect.soft(el, `${name} tone --z-${token}`).toHaveCSS("color", want);
+  }
+
   const flowNode = (page: Page, componentId: string) =>
     page.locator(`.react-flow__node[data-id^="${componentId}-"]`);
 
@@ -2458,11 +2468,16 @@ test.describe("the lesson card", () => {
     await expect(page.getByRole("tab", { name: "Props" })).toHaveAttribute("aria-selected", "true");
     // hold every script the page asks for from here on (the Lesson tab's code is fetched on demand)
     await page.route(/\.js(\?|$)/, async (route) => {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await new Promise((resolve) => setTimeout(resolve, 3000));
       await route.continue();
     });
     await page.getByRole("tab", { name: "Lesson" }).click();
     await expect(page.getByText("Loading…", { exact: true })).toBeVisible();
+    // the placeholder is in the muted tone, in both themes
+    for (const theme of THEMES) {
+      await setTheme(page, theme);
+      await tone(page, `${theme} Loading`, page.getByText("Loading…", { exact: true }), "400");
+    }
     await expect(card(page)).toBeVisible({ timeout: 30_000 });
     await expect(page.getByText("Loading…", { exact: true })).toHaveCount(0);
   });
@@ -3058,6 +3073,8 @@ test.describe("the lesson card", () => {
     await back(page).click();
     await expect(focusButton(page)).toBeEnabled();
     await expect(card(page).getByText("Not on this canvas")).toHaveCount(0);
+    // nothing to describe, so no description points at a hint that is not there
+    await expect(focusButton(page)).not.toHaveAttribute("aria-describedby", /.*/);
   });
 
   test("Show on canvas frames all the instance cards of an expanded node", async ({ page }) => {
@@ -3466,5 +3483,276 @@ test.describe("the lesson card", () => {
       await back(page).click();
       await expect(card(page)).toContainText("Step 1 of 5");
     }
+  });
+
+  test("every other text tone of the card is the design's token, in both themes, on every step", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await openLesson(page);
+    const root = card(page);
+    let structureLines = 0;
+    let beforeLines = 0;
+    for (const theme of THEMES) {
+      await setTheme(page, theme);
+      for (let step = 0; step < LESSON.steps.length; step++) {
+        await expect(root).toContainText(`Step ${step + 1} of 5`);
+        await expect(metricLines(page).first()).toBeVisible(MEASURED);
+        const at = `${theme} step ${step + 1}`;
+
+        // the metric lines: the line's own tone (the before value inherits it), the label, the
+        // bold "after" figure and the SLO target
+        const metrics = metricLines(page);
+        const count = await metrics.count();
+        expect(count, `${at} metric lines`).toBe(LESSON.steps[step].metrics.length);
+        for (let i = 0; i < count; i++) {
+          const line = metrics.nth(i);
+          const metric = (await line.getAttribute("data-metric"))!;
+          const name = `${at} ${metric}`;
+          await tone(page, `${name} line`, line, "300");
+          await tone(page, `${name} label`, line.locator("span").first(), "400");
+          await tone(page, `${name} after`, line.locator("span.font-semibold"), "100");
+          const text = ((await line.textContent()) ?? "").replace(/\s+/g, " ");
+          const arrows = text.split("→").length - 1;
+          if (await line.getAttribute("data-before")) {
+            beforeLines++;
+            expect(arrows, `${name} has one arrow`).toBe(1);
+            await tone(page, `${name} before`, line.locator("span.font-mono").first(), "300");
+          } else {
+            // a step without a before shows no before value and no arrow
+            expect(arrows, `${name} has no arrow`).toBe(0);
+            await expect(line.locator("span.font-mono"), `${name} one figure`).toHaveCount(1);
+          }
+          if (metric === "p99") {
+            await tone(page, `${name} SLO target`, line.locator("span").last(), "400");
+            await expect(line.locator("span").last()).toContainText("(");
+          } else {
+            await expect(line.locator("span.font-semibold + span")).toHaveCount(0);
+          }
+        }
+        if (step === 0) {
+          await expect(root.locator("[data-before]"), "step 1 has no before").toHaveCount(0);
+          expect(
+            await root
+              .locator("[data-lesson-change]")
+              .evaluateAll((els) => els.some((el) => (el.textContent ?? "").includes("→"))),
+          ).toBe(false);
+        }
+
+        // the structure lines
+        const structure = root.locator('[data-lesson-change]:not([data-lesson-change="metric"])');
+        const structureCount = await structure.count();
+        structureLines += structureCount;
+        for (let i = 0; i < structureCount; i++)
+          await tone(page, `${at} structure line ${i + 1}`, structure.nth(i), "300");
+
+        // the headings, the say list, the focus text and its hint
+        await tone(page, `${at} What changed`, root.locator("h4").nth(0), "400");
+        await tone(page, `${at} say heading`, root.locator("h4").nth(1), "400");
+        await tone(
+          page,
+          `${at} Key idea heading`,
+          root.locator("[data-lesson-key-idea] p").first(),
+          "400",
+        );
+        const say = root.locator("label");
+        expect(await say.count(), `${at} say items`).toBe(LESSON.steps[step].say.length);
+        for (let i = 0; i < LESSON.steps[step].say.length; i++)
+          await tone(page, `${at} say ${i + 1}`, say.nth(i), "300");
+        const mistake = root.locator("[data-lesson-mistake] p").first();
+        if (LESSON.steps[step].mistake)
+          await tone(page, `${at} Common mistake heading`, mistake, "400");
+        await tone(page, `${at} Focus`, root.locator("[data-lesson-focus] + span"), "400");
+        await tone(
+          page,
+          `${at} not on this canvas`,
+          root.locator("[data-lesson-focus] + span + span"),
+          "400",
+        );
+
+        if (step < LESSON.steps.length - 1) await next(page).click();
+      }
+      for (let i = 0; i < LESSON.steps.length - 1; i++) await back(page).click();
+      await expect(root).toContainText("Step 1 of 5");
+    }
+    // the lines that carry a before and a structure change were reached, in both themes
+    expect(beforeLines).toBeGreaterThan(0);
+    expect(structureLines).toBeGreaterThan(0);
+  });
+
+  test("the Measuring status is in the muted tone, in both themes", async ({ page }) => {
+    await page.addInitScript(() => {
+      const post = Worker.prototype.postMessage as (this: Worker, ...args: unknown[]) => void;
+      Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+        setTimeout(() => post.apply(this, args), 6000);
+      } as Worker["postMessage"];
+    });
+    await open(page, "/");
+    await stylesApplied(page);
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    for (const theme of THEMES) {
+      await setTheme(page, theme);
+      await tone(page, `${theme} Measuring`, card(page).getByRole("status"), "400");
+    }
+    await expect(card(page).getByRole("status")).toBeVisible();
+  });
+
+  test("the fallback's text is in the design's tokens, in both themes", async ({ page }) => {
+    test.setTimeout(120_000);
+    await open(page, "/");
+    await stylesApplied(page);
+    await chooseProblem(page, TWITTER.title);
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    await expect(fallback(page)).toBeVisible();
+    await quickAdd(page, label("cache"));
+    const cacheNode = page.locator(".react-flow__node").first();
+    await clickEmptyPane(page);
+    for (const theme of THEMES) {
+      await setTheme(page, theme);
+      const root = fallback(page);
+      // nothing selected: the intro, the prompt and the hints
+      await expect(cacheNode).not.toHaveClass(/\bselected\b/);
+      await tone(page, `${theme} intro`, root.locator("> p").first(), "400");
+      await tone(
+        page,
+        `${theme} prompt`,
+        root.getByText("Select a component to see what to say about it"),
+        "400",
+      );
+      await tone(page, `${theme} Hints heading`, root.locator("h4", { hasText: "Hints" }), "400");
+      const hints = listUnder(page, "Hints");
+      for (let i = 0; i < TWITTER.hints.length; i++) {
+        await tone(page, `${theme} hint ${i + 1} title`, hints.nth(i).locator("p").nth(0), "200");
+        await tone(page, `${theme} hint ${i + 1} content`, hints.nth(i).locator("p").nth(1), "400");
+      }
+    }
+    // a selected component: its label and the three lists
+    await cacheNode.click();
+    await expect(cacheNode).toHaveClass(/\bselected\b/);
+    for (const theme of THEMES) {
+      await setTheme(page, theme);
+      const root = fallback(page);
+      await tone(
+        page,
+        `${theme} component label`,
+        root.getByText(label("cache"), { exact: true }),
+        "100",
+      );
+      for (const heading of ["When to use", "Key trade-offs", "In the interview, say"]) {
+        await tone(
+          page,
+          `${theme} ${heading} heading`,
+          root.locator("h4", { hasText: heading }),
+          "400",
+        );
+        const items = listUnder(page, heading);
+        for (let i = 0; i < (await items.count()); i++)
+          await tone(page, `${theme} ${heading} item ${i + 1}`, items.nth(i), "300");
+      }
+    }
+  });
+
+  test("the fallback's no-concept line is in the muted tone, in both themes", async ({ page }) => {
+    await open(page, "/");
+    await stylesApplied(page);
+    await chooseProblem(page, TWITTER.title);
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    await quickAdd(page, label("custom"));
+    const node = page.locator(".react-flow__node").first();
+    await node.click();
+    await expect(node).toHaveClass(/\bselected\b/);
+    for (const theme of THEMES) {
+      await setTheme(page, theme);
+      await tone(
+        page,
+        `${theme} no concept`,
+        fallback(page).getByText(`There is no concept for ${label("custom")} yet.`),
+        "400",
+      );
+    }
+  });
+
+  // -----------------------------------------------------------------------------------------
+  // Data the open problem or the canvas can hold that the catalog does not know
+  // -----------------------------------------------------------------------------------------
+
+  const seedApp = (page: Page, selectedProblemId: string) =>
+    page.addInitScript(
+      ({ app, version, id }) => {
+        localStorage.setItem(
+          app,
+          JSON.stringify({
+            state: { step: "design", selectedProblemId: id },
+            version,
+          }),
+        );
+      },
+      { app: APP_STORAGE_KEY, version: STORE_VERSION, id: selectedProblemId },
+    );
+
+  test("a stale persisted problem id (a custom problem that is gone) gets the fallback with no title and no hints", async ({
+    page,
+  }) => {
+    await seedApp(page, "custom-gone");
+    await open(page, "/");
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    await expect(fallback(page)).toBeVisible();
+    await expect(card(page)).toHaveCount(0);
+    await expect(fallback(page)).toContainText("This problem has no guided lesson yet.");
+    await expect(fallback(page).getByText("No hints for this problem yet")).toBeVisible();
+    await expect(listUnder(page, "Hints")).toHaveCount(0);
+    for (const theme of THEMES) {
+      await setTheme(page, theme);
+      await tone(
+        page,
+        `${theme} no hints`,
+        fallback(page).getByText("No hints for this problem yet"),
+        "400",
+      );
+    }
+  });
+
+  test("a selected node whose component the catalog does not know is named by its id in the fallback", async ({
+    page,
+  }) => {
+    await seedApp(page, TWITTER.id);
+    await page.addInitScript(
+      ({ version }) => {
+        localStorage.setItem(
+          "systemsim-canvas",
+          JSON.stringify({
+            state: {
+              nodes: [
+                {
+                  id: "ghost-part-1",
+                  type: "component",
+                  position: { x: 300, y: 300 },
+                  data: {
+                    componentId: "ghost-part",
+                    label: "Ghost",
+                    icon: "Server",
+                    category: "compute",
+                    scalable: false,
+                    params: {},
+                  },
+                },
+              ],
+              edges: [],
+              tabs: [{ id: "my-design", label: "My Design", nodes: [], edges: [] }],
+              activeTabId: "my-design",
+            },
+            version,
+          }),
+        );
+      },
+      { version: STORE_VERSION },
+    );
+    await open(page, "/");
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    await expect(fallback(page)).toBeVisible();
+    const node = page.locator(".react-flow__node").first();
+    await node.click();
+    await expect(node).toHaveClass(/\bselected\b/);
+    await expect(fallback(page).getByText("There is no concept for ghost-part yet.")).toBeVisible();
   });
 });

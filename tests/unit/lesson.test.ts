@@ -556,14 +556,41 @@ describe("claims", () => {
   });
 
   it("states the arc the copy tells", () => {
-    const has = (i: number, claim: LessonClaim) =>
-      expect(lesson.steps[i].claims).toContainEqual(claim);
-    has(0, { kind: "bottleneck", componentId: "app-server" });
-    has(1, { kind: "not-bottleneck", componentId: "app-server" });
-    has(1, { kind: "bottleneck", componentId: "nosql-db" });
-    has(2, { kind: "p99-within-slo" });
-    has(3, { kind: "bottleneck", componentId: "nosql-db" });
-    has(3, { kind: "above", metric: "p99", stepIndex: 2 });
+    // each step's complete list, exact and in order: a dropped or altered claim is a change of copy
+    const claims: LessonClaim[][] = [
+      [
+        { kind: "bottleneck", componentId: "app-server" },
+        { kind: "above", metric: "errorRate", stepIndex: 1 },
+      ],
+      [
+        { kind: "not-bottleneck", componentId: "app-server" },
+        { kind: "bottleneck", componentId: "nosql-db" },
+        { kind: "above", metric: "throughput", stepIndex: 0 },
+        { kind: "below", metric: "errorRate", stepIndex: 0 },
+        { kind: "load-up", componentId: "nosql-db", stepIndex: 0 },
+      ],
+      [
+        { kind: "p99-within-slo" },
+        { kind: "not-bottleneck", componentId: "nosql-db" },
+        { kind: "below", metric: "focusRps", stepIndex: 1 },
+        { kind: "below", metric: "p99", stepIndex: 1 },
+        { kind: "below", metric: "errorRate", stepIndex: 1 },
+      ],
+      [
+        { kind: "bottleneck", componentId: "nosql-db" },
+        { kind: "above", metric: "p99", stepIndex: 2 },
+        { kind: "load-up", componentId: "nosql-db", stepIndex: 2 },
+      ],
+      [
+        { kind: "p99-within-slo" },
+        { kind: "below", metric: "p99", stepIndex: 0 },
+        { kind: "below", metric: "errorRate", stepIndex: 0 },
+        { kind: "above", metric: "throughput", stepIndex: 0 },
+        { kind: "above", metric: "costMonthly", stepIndex: 0 },
+      ],
+    ];
+    expect(lesson.steps).toHaveLength(claims.length);
+    lesson.steps.forEach((step, i) => expect(step.claims, `step ${i + 1}`).toEqual(claims[i]));
   });
 
   it("separates the measured claims from the ones that do not hold", () => {

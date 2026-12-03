@@ -80,6 +80,10 @@ describe("lessons data", () => {
       }
   });
 
+  it("the URL Shortener's steps each say three things (the card shows them all)", () => {
+    expect(LESSONS["url-shortener"].steps.map((s) => s.say.length)).toEqual([3, 3, 3, 3, 3]);
+  });
+
   it("gives each step a title, narrative, key idea and one to four say items", () => {
     for (const lesson of lessons)
       for (const step of lesson.steps) {

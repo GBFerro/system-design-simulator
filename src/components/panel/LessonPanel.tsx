@@ -302,7 +302,6 @@ function ShowOnCanvas({ componentId, label }: { componentId: string; label: stri
   );
 
   const show = () => {
-    if (!nodeId) return;
     // (an expanded node is drawn as its instance cards: frame them together)
     const drawn = getNodes()
       .filter((n) => n.id === nodeId || (n.data as { nodeId?: string }).nodeId === nodeId)
