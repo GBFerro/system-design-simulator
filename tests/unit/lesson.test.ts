@@ -139,6 +139,16 @@ describe("measureLessonStep", () => {
     );
   });
 
+  it("reads the flushed cache in the first seconds: the hit rate is near zero, nearly every read misses", () => {
+    // the database is offered the writes plus the misses: back the hit rate out of its load
+    const { readsPerSec, writesPerSec } = problem.requirements;
+    const missShare = (m: LessonMeasurement) =>
+      (m.loadByComponent["nosql-db"] - writesPerSec) / readsPerSec;
+    expect(missShare(measured[2])).toBeCloseTo(0.1, 1); // warm: the cache's own hit rate, 0.9
+    expect(missShare(measured[3])).toBeGreaterThan(0.9); // flushed: hit rate below 0.1
+    expect(missShare(measured[3])).toBeLessThanOrEqual(1);
+  });
+
   it("measures the Summary step on the healthy graph, as step 3", () => {
     expect(lesson.steps[4].fault).toBeUndefined();
     expect(measured[4]).toEqual({ ...measured[2], step: 4 });
@@ -350,6 +360,81 @@ describe("measureLessonStep: the problem's own SLO, costing and faults", () => {
     expect(estimateCost(nodes, load, undefined, ratio).monthly).not.toBe(full);
   });
 
+  describe("the price when the engine's answer leaves something out", () => {
+    // A managed store billed by its reads and writes, behind a cache: its bill moves with the load
+    // it is handed (zero when the engine reports no load for it) and, with no writes reported,
+    // with the read ratio the run used.
+    const managed = (): Lesson =>
+      oneStep("url-shortener", {
+        graph: {
+          ...lesson.steps[2].graph,
+          nodes: lesson.steps[2].graph.nodes.map((n) =>
+            n.componentId === "nosql-db" ? { ...n, params: { technology: "dynamodb" } } : n,
+          ),
+        },
+      });
+    const peak = () => problem.requirements.readsPerSec + problem.requirements.writesPerSec;
+    const ratio = () => problem.requirements.readsPerSec / peak();
+
+    type Steady = ReturnType<typeof analyze>;
+    /** The real engine, its answer then cut by `leaveOut`; and the same cut measured by hand. */
+    async function priced(leaveOut: (steady: Steady) => Steady) {
+      const l = managed();
+      const m = await measureLessonStep(l, 0, {
+        analyze: async (...a: Parameters<typeof analyze>) => leaveOut(analyze(...a)),
+        analyzeUnderFault,
+      });
+      // (each build draws its own node ids: the by-hand bill reads the loads by component)
+      const { nodes, edges } = buildLessonGraph(l, 0);
+      const cut = leaveOut(analyze(compileGraph(nodes, edges), peak(), { readRatio: ratio() }));
+      const byComponent = new Map(cut.nodes.map((n) => [n.componentId, n]));
+      const of = (id: string) => byComponent.get(nodes.find((n) => n.id === id)!.data.componentId);
+      return { measured: m.costMonthly, nodes, of };
+    }
+
+    it("prices a node the engine reports no load for at zero load", async () => {
+      const {
+        measured: got,
+        nodes,
+        of,
+      } = await priced((s) => ({
+        ...s,
+        nodes: s.nodes.filter((n) => n.componentId !== "nosql-db"),
+      }));
+      const bill = (fallback: number) =>
+        estimateCost(
+          nodes,
+          (id) => of(id)?.offeredRps ?? fallback,
+          (id) => of(id)?.writeRps,
+          ratio(),
+        ).monthly;
+      expect(got).toBe(bill(0));
+      // the database's own load matters on this graph, so another fallback would show
+      expect(bill(1)).not.toBe(bill(0));
+    });
+
+    it("splits a node's load by the run's read ratio when the engine reports no writes", async () => {
+      const {
+        measured: got,
+        nodes,
+        of,
+      } = await priced((s) => ({
+        ...s,
+        nodes: s.nodes.map((n) => ({ ...n, writeRps: undefined })),
+      }));
+      const bill = (r: number | undefined) =>
+        estimateCost(
+          nodes,
+          (id) => of(id)?.offeredRps ?? 0,
+          () => undefined,
+          r,
+        ).monthly;
+      expect(got).toBe(bill(ratio()));
+      // the ratio matters on this graph: the default ratio would be another bill
+      expect(bill(undefined)).not.toBe(bill(ratio()));
+    });
+  });
+
   it("measures each step once per distinct graph, fault and focus", async () => {
     let analyzed = 0;
     let faulted = 0;
@@ -494,6 +579,20 @@ describe("claims", () => {
     // a component the step does not have is neither: the claim cannot be true of nothing
     expect(claimHolds({ kind: "not-bottleneck", componentId: "cache" }, m, measured)).toBe(false);
     expect(claimHolds({ kind: "bottleneck", componentId: "cache" }, m, measured)).toBe(false);
+  });
+
+  it("checkClaims reports a claim the measurement refutes as not holding, in the step's order", () => {
+    const wrong: LessonClaim = { kind: "bottleneck", componentId: "nosql-db" };
+    const right: LessonClaim = { kind: "bottleneck", componentId: "app-server" };
+    const refuted: Lesson = {
+      ...lesson,
+      steps: lesson.steps.map((s, i) => (i === 0 ? { ...s, claims: [wrong, right] } : s)),
+    };
+    // step 1 is app-server-bound: the database claim is the refuted one
+    expect(checkClaims(refuted, 0, measured)).toEqual([
+      { claim: wrong, holds: false },
+      { claim: right, holds: true },
+    ]);
   });
 
   it("p99 within the SLO compares the SLO's own percentile and threshold", () => {

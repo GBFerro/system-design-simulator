@@ -102,6 +102,9 @@ describe("lessons data", () => {
           expect(step.fault?.type).toBe("cache-flush");
           expect(step.fault?.target.kind).toBe("node");
           expect(step.fault?.durationSec).toBeGreaterThan(0);
+          // the narrative reads "the first second after the flush": the fault lasts exactly that
+          expect(step.narrative).toContain("the first second after the flush");
+          expect(step.fault?.durationSec).toBe(1);
           // the cache must be in the graph the fault hits
           expect(step.graph.nodes.map((n) => n.componentId)).toContain(step.fault?.target.id);
         } else expect(step.fault).toBeUndefined();
@@ -145,6 +148,15 @@ describe("lessons data", () => {
     // appears there is per-request charges of components the cache did not add (the CDN)
     expect(steps[2].metrics).not.toContain("costMonthly");
     for (const s of steps) expect(new Set(s.metrics).size).toBe(s.metrics.length);
+    // what each step shows: the focus load (the database's) wherever the bottleneck moves or the
+    // cache takes load off it, and the price where the design grows (steps 1, 2 and 5)
+    expect(steps.map((s) => s.metrics)).toEqual([
+      ["p99", "errorRate", "throughput", "costMonthly"],
+      ["p99", "errorRate", "throughput", "focusRps", "costMonthly"],
+      ["p99", "errorRate", "throughput", "focusRps"],
+      ["p99", "errorRate", "throughput", "focusRps"],
+      ["p99", "errorRate", "throughput", "costMonthly"],
+    ]);
     // the Failure step reads a stampede: the cache of the step-3 graph, flushed
     expect(steps[3].fault).toMatchObject({ type: "cache-flush", target: { id: "cache" } });
     // steps 4 and 5 reuse step 3's graph itself, not a copy

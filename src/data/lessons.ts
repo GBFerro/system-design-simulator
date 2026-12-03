@@ -170,7 +170,7 @@ export const LESSONS: Record<string, Lesson> = {
           "After each change, say what the new bottleneck is.",
         ],
         mistake:
-          "Scaling the stateless tier and forgetting that every request still lands on one database.",
+          "Scaling the stateless tier and forgetting that every request still lands on the database.",
         focus: "nosql-db",
         graph: SCALED_OUT,
         metrics: ["p99", "errorRate", "throughput", "focusRps", "costMonthly"],
@@ -213,11 +213,11 @@ export const LESSONS: Record<string, Lesson> = {
         narrative:
           "A cache protects the database only while it is warm. Flush it, by a restart or a mass expiry, and for a moment almost every read misses and goes to the database: a cache stampede. This step reads the design in the first second after the flush, with the hit rate near zero, before the cache refills. The same design now sends nearly all reads to the database, which becomes the bottleneck, and p99 rises. The fix is to protect the database from the stampede: coalesce concurrent misses for the same key so only one request refills the cache, add jitter to expiry times so hot keys do not expire together, and keep headroom for the cold case.",
         keyIdea:
-          "Size and protect the database for a cold cache, not only a warm one. Request coalescing and TTL jitter keep a flush or a mass expiry from becoming a stampede.",
+          "Size and protect the database for a cold cache, not only a warm one. Request coalescing keeps concurrent misses from all reaching the database, and TTL jitter keeps hot keys from expiring together.",
         say: [
           "Name the failure: a cold cache sends every read to the database at once, a cache stampede.",
           "Mitigate it: coalesce concurrent misses for a key, add jitter to expiry times and warm the cache before it takes traffic.",
-          "Say what the database does when it is saturated: shed load or serve stale data rather than fall over.",
+          "Say what the design does when the database is saturated: limit the misses that reach it and fail fast on the rest, rather than fall over.",
         ],
         mistake:
           "Sizing the database only for the warm-cache load, as if the hit rate were a constant.",

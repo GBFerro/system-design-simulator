@@ -272,7 +272,7 @@ function LessonCard({ lesson, session }: { lesson: Lesson; session: LessonSessio
           size="sm"
           disabled={!nextStep}
           onClick={() => session.setStep(index + 1)}
-          className="min-w-0"
+          className="min-w-0 shrink"
         >
           <span className="truncate">{nextStep ? `Next: ${nextStep.title}` : "Next"}</span>
           <ChevronRight aria-hidden="true" />
