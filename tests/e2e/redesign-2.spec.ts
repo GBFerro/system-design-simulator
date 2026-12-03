@@ -1975,7 +1975,8 @@ test("a call into the cache is HIT or MISS, a hit row is highlighted and no othe
       els.map((el) => getComputedStyle(el.querySelector("[data-trace-result]")!).color),
     );
     for (const c of colors) expect(c, `${theme} result color`).not.toBe(err);
-    // the HIT label is in ink, as the highlighted row's text; the other labels are muted
+    // the HIT label is in ink, as the highlighted row's text; the other labels of this request
+    // are muted (it has no MISS row: the next test pins that label's color)
     const ink = await computed(page, "color", "var(--sf-ink)");
     const muted = await computed(page, "color", "var(--sf-muted)");
     const labels = await traceRowEls(page).evaluateAll((els) =>
@@ -1987,10 +1988,46 @@ test("a call into the cache is HIT or MISS, a hit row is highlighted and no othe
     for (const l of labels) {
       expect(l.color, `${theme} ${l.text} label`).toBe(l.text === "HIT" ? ink : muted);
     }
-    expect(
-      labels.some((l) => l.text === "HIT"),
-      theme,
-    ).toBe(true);
+    for (const text of ["HIT", "OK", "ASYNC"]) {
+      expect(
+        labels.some((l) => l.text === text),
+        `${theme} has a ${text} label`,
+      ).toBe(true);
+    }
+  }
+});
+
+test("a call into a cache that never hits is MISS, in the muted token, in both themes (17)", async ({
+  page,
+}, testInfo) => {
+  testInfo.setTimeout(120_000);
+  // the reference is read-only: a design of our own, its cache set to a hit rate of 0
+  await analyzedLookAside(page);
+  await page.locator('.react-flow__node[data-id^="cache-"]').click();
+  await openTab(page, "Props");
+  const hitRate = page.getByLabel("Hit rate", { exact: true });
+  await hitRate.fill("0");
+  await hitRate.press("Enter");
+  await expect(hitRate).toHaveValue("0");
+  await openTraceCard(page);
+  await traced(page);
+  const missLabels = traceCard(page).locator("[data-trace-result]", { hasText: /^MISS$/ });
+  // a MISS row is really there (and no hit), before its colour is read
+  await expect(missLabels).toHaveCount(1, COLD);
+  await expect(traceCard(page).locator('[data-hit="true"]')).toHaveCount(0);
+  const missRow = (await cardRows(page)).filter((r) => r.result === "MISS");
+  expect(missRow).toHaveLength(1);
+  expect(missRow[0].kind).toBe("call");
+  expect(missRow[0].route.endsWith(`→ ${CACHE_NAME}`)).toBe(true);
+  for (const theme of THEMES) {
+    await setTheme(page, theme);
+    const muted = await computed(page, "color", "var(--sf-muted)");
+    const ink = await computed(page, "color", "var(--sf-ink)");
+    expect(muted, `${theme} muted differs from ink`).not.toBe(ink);
+    const colors = await missLabels.evaluateAll((els) =>
+      els.map((el) => getComputedStyle(el).color),
+    );
+    expect(colors, `${theme} MISS label`).toEqual([muted]);
   }
 });
 
