@@ -2741,7 +2741,8 @@ test.describe("the lesson card", () => {
   test("going through every step changes no graph, undo entry, saved data, fault or live run", async ({
     page,
   }) => {
-    await open(page, "/");
+    // (?e2e exposes the runtime store in a production build too, as CI runs it)
+    await open(page, "/?e2e");
     await quickAdd(page, "Client");
     await quickAdd(page, "App Server");
     const nodes = page.locator(".react-flow__node");
