@@ -2467,8 +2467,11 @@ test.describe("the lesson card", () => {
     await open(page, "/");
     await expect(page.getByRole("tab", { name: "Props" })).toHaveAttribute("aria-selected", "true");
     // hold every script the page asks for from here on (the Lesson tab's code is fetched on demand)
+    // (held until the test lets go, not for a fixed time: a slow run cannot outlast the hold)
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
     await page.route(/\.js(\?|$)/, async (route) => {
-      await new Promise((resolve) => setTimeout(resolve, 3000));
+      await released;
       await route.continue();
     });
     await page.getByRole("tab", { name: "Lesson" }).click();
@@ -2478,6 +2481,8 @@ test.describe("the lesson card", () => {
       await setTheme(page, theme);
       await tone(page, `${theme} Loading`, page.getByText("Loading…", { exact: true }), "400");
     }
+    // the code arrives only now, and the card replaces the placeholder
+    release();
     await expect(card(page)).toBeVisible({ timeout: 30_000 });
     await expect(page.getByText("Loading…", { exact: true })).toHaveCount(0);
   });
@@ -3090,6 +3095,43 @@ test.describe("the lesson card", () => {
     const lastCard = '.react-flow__node[data-id^="inst:"][data-id$=":4"]';
     await panAway(page, firstCard);
     await focusButton(page).click();
+    await expect.poll(() => clearOfCards(page, firstCard)).toBe(true);
+    await expect.poll(() => clearOfCards(page, lastCard)).toBe(true);
+  });
+
+  test("Show on canvas zooms out below 0.57 to fit all the instance cards on a short window", async ({
+    page,
+  }) => {
+    // measured: the 5 cards frame at scale 1 at 720 px high, 0.82 at 560 and 0.52 at 440
+    await page.setViewportSize({ width: 1280, height: 440 });
+    await open(page, "/");
+    await page.getByTitle("Load reference solution").click();
+    await flowNode(page, "app-server")
+      .getByRole("button", { name: "Show the 45 instances" })
+      .click();
+    await expect(page.getByTestId("instance-card")).toHaveCount(5);
+    await page.getByRole("tab", { name: "Lesson" }).click();
+    await expect(metricLines(page).first()).toBeVisible(MEASURED);
+    const firstCard = '.react-flow__node[data-id^="inst:"][data-id$=":0"]';
+    const lastCard = '.react-flow__node[data-id^="inst:"][data-id$=":4"]';
+    await panAway(page, firstCard);
+    await focusButton(page).click();
+    await expect.poll(() => clearOfCards(page, firstCard)).toBe(true);
+    await expect.poll(() => clearOfCards(page, lastCard)).toBe(true);
+    // settled: the same zoom on two reads 400 ms apart (the glide takes 300 ms)
+    let previous = -1;
+    await expect
+      .poll(async () => {
+        const { zoom } = await viewportTransform(page);
+        const still = Math.abs(zoom - previous) < 1e-4;
+        previous = zoom;
+        return still;
+      })
+      .toBe(true);
+    // (the floor is 0.2: a floor of 0.6 or more would hold the view above this bound)
+    const settled = (await viewportTransform(page)).zoom;
+    expect(settled).toBeLessThan(0.57);
+    expect(settled).toBeGreaterThan(0.2);
     await expect.poll(() => clearOfCards(page, firstCard)).toBe(true);
     await expect.poll(() => clearOfCards(page, lastCard)).toBe(true);
   });

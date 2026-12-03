@@ -451,6 +451,22 @@ describe("measureLessonStep: the problem's own SLO, costing and faults", () => {
     expect(JSON.stringify(all)).toBe(JSON.stringify(measured));
   });
 
+  it("reuses the measurement of step 1 (index 0) for a later step that repeats it", async () => {
+    let asked = 0;
+    const counting = {
+      analyze: (...a: Parameters<typeof analyze>) => (asked++, analyze(...a)),
+      analyzeUnderFault: deps.analyzeUnderFault,
+    };
+    const first = lesson.steps[0];
+    const again: Lesson = { ...lesson, steps: [first, lesson.steps[1], { ...first }] };
+    const all = await measureLesson(again, counting);
+    expect(asked).toBe(2); // step 3 is not measured again
+    expect(all.map((m) => m.step)).toEqual([0, 1, 2]);
+    expect(all[2]).toEqual({ ...all[0], step: 2 });
+    expect(all[2].peakRps).toBe(measured[0].peakRps);
+    expect(all[2].loadByComponent).toEqual(measured[0].loadByComponent);
+  });
+
   it("does not share a measurement between steps that focus on another component", async () => {
     const [a, b, c] = [lesson.steps[2], lesson.steps[2], lesson.steps[2]];
     const split: Lesson = {
@@ -692,6 +708,21 @@ describe("claims", () => {
     const lacking = all.map((m, i) => (i === 2 ? { ...m, loadByComponent: {} } : m));
     expect(claimHolds(claim, own, lacking)).toBe(false);
     expect(claimHolds({ ...claim, stepIndex: 9 }, own, all)).toBe(false);
+  });
+
+  it("offered load: an earlier load of exactly 0 is a load, an absent one is not", () => {
+    const claim: LessonClaim = { kind: "load-up", componentId: "nosql-db", stepIndex: 2 };
+    const at = (load: number | undefined) =>
+      measured.map((m, i) =>
+        i === 2 ? { ...m, loadByComponent: load === undefined ? {} : { "nosql-db": load } } : m,
+      );
+    const own = (load: number) => ({ ...measured[3], loadByComponent: { "nosql-db": load } });
+    expect(claimHolds(claim, own(5), at(0))).toBe(true);
+    expect(claimHolds(claim, own(0), at(0))).toBe(false);
+    expect(claimHolds(claim, own(5), at(undefined))).toBe(false);
+    // a later load of exactly 0 is a load too: it is compared, here with a lower earlier value
+    expect(claimHolds(claim, own(0), at(-1))).toBe(true);
+    expect(claimHolds(claim, own(-2), at(-1))).toBe(false);
   });
 });
 
