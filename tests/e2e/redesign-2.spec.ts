@@ -5,7 +5,17 @@ import { isoArchetypeOf, isoTintOf } from "@/lib/iso";
 import { INSTANCE_CARD_STEP } from "@/components/canvas/instanceGraph";
 import { TEXT_NODE_SIZE } from "@/lib/placement";
 import { STORE_VERSION } from "@/store/persistVersion";
-import { clickEmptyPane, connectSync, open, openTab, quickAdd } from "./helpers";
+import { NO_ENTRY_WARNING } from "@/engine/constants";
+import {
+  center,
+  clickEmptyPane,
+  connectSync,
+  edgePoint,
+  goToStep,
+  open,
+  openTab,
+  quickAdd,
+} from "./helpers";
 
 // Redesign phase 2, slice 1 (specs/2026-11-28-redesign-fase-2.md, criteria 1-4, 6-9): the
 // isometric ghost, the instance cards' model with its halo, and the paper note.
@@ -938,4 +948,1334 @@ test("reduced motion: the instance cards, with a halo, add no running animation"
       `card ${i}`,
     ).toEqual([]);
   }
+});
+
+// =============================================================================================
+// Slice 2: the trace card (criteria 10-20)
+// =============================================================================================
+
+const traceToggle = (page: Page) => page.getByTestId("trace-toggle");
+const traceCard = (page: Page) => page.getByTestId("trace-card");
+const traceRowEls = (page: Page) => traceCard(page).locator("[data-trace-row]");
+const nodesOf = (page: Page) => page.locator(".react-flow__node");
+/** The engine's worker loads lazily (a cold chunk in dev): the first trace takes a while. */
+const COLD = { timeout: 30_000 };
+const CACHE_NAME = "Cache / Redis";
+
+/** The card's row as the user reads it. */
+interface CardRow {
+  kind: string | null;
+  n: string | null;
+  at: string | null;
+  hit: string | null;
+  title: string | null;
+  route: string;
+  result: string;
+  time: string;
+}
+
+const cardRows = (page: Page): Promise<CardRow[]> =>
+  traceRowEls(page).evaluateAll((els) =>
+    els.map((el) => ({
+      kind: el.getAttribute("data-kind"),
+      n: el.getAttribute("data-n"),
+      at: el.getAttribute("data-at"),
+      hit: el.getAttribute("data-hit"),
+      title: el.getAttribute("title"),
+      route: el.querySelector("[data-trace-route]")!.textContent!,
+      result: el.querySelector("[data-trace-result]")!.textContent!,
+      time: el.querySelector("[data-trace-time]")!.textContent!,
+    })),
+  );
+
+/** The Flow tab's arrows for the request it shows, with the round trip of each call. */
+const flowArrows = (panel: Locator) =>
+  panel.locator("[data-arrow]").evaluateAll((els) =>
+    els.map((el) => ({
+      kind: el.getAttribute("data-arrow"),
+      n: el.getAttribute("data-n"),
+      at: el.getAttribute("data-at"),
+      from: el.getAttribute("data-from-label"),
+      to: el.getAttribute("data-to-label"),
+      ms: el.querySelector("[data-ms]")?.textContent ?? null,
+    })),
+  );
+
+/** Ms as the Flow tab writes them (restated here, not imported, so the test does not trust the code it checks). */
+const fmt = (ms: number) => (ms < 10 ? `${ms.toFixed(1)} ms` : `${Math.round(ms)} ms`);
+
+/** Analyze with the engine's worker cold. */
+async function analyzeCold(page: Page) {
+  await openTab(page, "Simulate");
+  await page.getByRole("button", { name: "Analyze", exact: true }).click();
+  await expect(page.getByText("Analysis complete!")).toBeVisible(COLD);
+}
+
+/** The URL Shortener reference (a read-only tab), analyzed: a snapshot exists. */
+async function analyzedReference(page: Page) {
+  await page.getByTitle("Load reference solution").click();
+  await expect(nodesOf(page).first()).toBeVisible();
+  await analyzeCold(page);
+}
+
+/** The reference, running live: the snapshot comes from the run. */
+async function playReference(page: Page) {
+  await page.getByTitle("Load reference solution").click();
+  await expect(nodesOf(page).first()).toBeVisible();
+  await openTab(page, "Simulate");
+  const live = page.getByRole("region", { name: "Live traffic" });
+  await live.getByRole("button", { name: "Play live traffic" }).click();
+  await expect(live.getByRole("button", { name: "Pause live traffic" })).toBeVisible();
+}
+
+/** Kill the cache of the running reference: a fault of the run (it shows in the chaos timeline). */
+async function killCache(page: Page) {
+  await nodesOf(page).filter({ hasText: CACHE_NAME }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: /Kill node/ }).click();
+  await expect(page.getByTestId("chaos-timeline")).toBeVisible();
+}
+
+async function openTraceCard(page: Page) {
+  await traceToggle(page).click();
+  await expect(traceCard(page)).toBeVisible();
+}
+
+/** The card's rows have drawn (the first trace is in). */
+async function traced(page: Page) {
+  await expect(traceCard(page).getByTestId("trace-total")).toBeVisible(COLD);
+  await expect(traceRowEls(page).first()).toBeVisible();
+}
+
+const tracesOf = async (page: Page) => Number(await traceCard(page).getAttribute("data-traces"));
+
+test("the toggle sits right after the minimap toggle, opens and closes the card, and a reload closes it (10)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "/");
+  await stylesApplied(page);
+  const toggle = traceToggle(page);
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveText("Show trace");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(traceCard(page)).toHaveCount(0);
+
+  // right after the minimap toggle: the next element in the same group, on the same row
+  const minimap = page.getByTestId("minimap-toggle");
+  expect(await minimap.evaluate((el) => el.nextElementSibling?.getAttribute("data-testid"))).toBe(
+    "trace-toggle",
+  );
+  const [m, t] = await Promise.all([minimap.boundingBox(), toggle.boundingBox()]);
+  expect(t!.x).toBeGreaterThanOrEqual(m!.x + m!.width);
+  expect(Math.abs(t!.y + t!.height / 2 - (m!.y + m!.height / 2))).toBeLessThan(2);
+  // 6 px apart, centered, and dressed exactly like its neighbour
+  expect(Math.abs(t!.x - (m!.x + m!.width) - 6)).toBeLessThan(1);
+  expect(t!.height).toBe(m!.height);
+  const group = await styleOf(minimap.locator(".."), ["display", "align-items", "column-gap"]);
+  expect(group).toEqual({ display: "flex", "align-items": "center", "column-gap": "6px" });
+  const dress = [
+    "padding-left",
+    "padding-right",
+    "padding-top",
+    "padding-bottom",
+    "font-size",
+    "font-weight",
+    "border-top-left-radius",
+    "border-top-width",
+    "border-top-color",
+    "background-color",
+    "color",
+    "box-shadow",
+  ];
+  expect(await styleOf(toggle, dress)).toEqual(await styleOf(minimap, dress));
+
+  await toggle.click();
+  await expect(toggle).toHaveText("Hide trace");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(traceCard(page)).toBeVisible();
+  // aria-controls names the card
+  const controls = await toggle.getAttribute("aria-controls");
+  expect(controls).toBeTruthy();
+  expect(await traceCard(page).getAttribute("id")).toBe(controls);
+
+  await toggle.click();
+  await expect(traceCard(page)).toHaveCount(0);
+  await expect(toggle).toHaveText("Show trace");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+  // open, then reload: closed again, and the persisted app state holds no trace field
+  await toggle.click();
+  await expect(traceCard(page)).toBeVisible();
+  const persisted = await page.evaluate(() => {
+    const raw = Object.entries(localStorage).map(([k, v]) => `${k}=${v}`);
+    return raw.join("\n");
+  });
+  expect(persisted.toLowerCase()).not.toContain("trace");
+  await page.reload();
+  await expect(page.locator(".react-flow")).toBeVisible();
+  await expect(traceToggle(page)).toHaveText("Show trace");
+  await expect(traceCard(page)).toHaveCount(0);
+});
+
+test("below 768 px neither the toggle nor the card is rendered, open or not (10)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "/");
+  await openTraceCard(page);
+  await page.setViewportSize({ width: 767, height: 900 });
+  await expect(traceCard(page)).toHaveCount(0);
+  await expect(traceToggle(page)).toHaveCount(0);
+  // 768 px is the first width that has them
+  await page.setViewportSize({ width: 768, height: 900 });
+  await expect(traceToggle(page)).toBeVisible();
+  await expect(traceCard(page)).toBeVisible();
+});
+
+test("the open card is a region named Traced request: a stage card, 14 px radius, 1.5 px border, rows only (11)", async ({
+  page,
+}) => {
+  await open(page, "/?e2e");
+  await analyzedReference(page);
+  await openTraceCard(page);
+  await traced(page);
+  const region = page.getByRole("region", { name: "Traced request" });
+  await expect(region).toHaveCount(1);
+  expect(await region.getAttribute("data-testid")).toBe("trace-card");
+  await expect(region).toHaveAttribute("data-stage-card", "");
+  const style = await region.evaluate((el) => {
+    const s = getComputedStyle(el);
+    return {
+      // the card reads the theme's tokens (what the author wrote), and the browser draws them
+      authoredWidth: (el as HTMLElement).style.borderWidth,
+      authoredRadius: (el as HTMLElement).style.borderRadius,
+      radius: s.borderTopLeftRadius,
+      width: parseFloat(s.borderTopWidth),
+      style: s.borderTopStyle,
+    };
+  });
+  expect(style.authoredWidth).toBe("var(--sf-border-w)");
+  expect(style.authoredRadius).toBe("var(--sf-radius)");
+  expect(style.radius).toBe("14px");
+  // Chromium floors a border to whole device pixels at 1x: 1 px drawn for 1.5 px written.
+  expect(style.width).toBeGreaterThanOrEqual(1);
+  expect(style.width).toBeLessThanOrEqual(1.5);
+  expect(style.style).toBe("solid");
+  expect((await region.innerText()).trim()).toMatch(/^Traced request/);
+  await expect(region.locator("canvas, svg")).toHaveCount(0);
+  expect(await traceRowEls(page).count()).toBeGreaterThan(3);
+});
+
+/** Computed values of some CSS properties of the element a locator resolves to. */
+function styleOf(target: Locator, props: readonly string[]) {
+  return target.evaluate((el, names) => {
+    const s = getComputedStyle(el);
+    const out: Record<string, string> = {};
+    for (const n of names) out[n] = s.getPropertyValue(n);
+    return out;
+  }, props);
+}
+
+/** The width and height of the box a locator resolves to. */
+const sizeOf = (target: Locator) =>
+  target.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return { width: r.width, height: r.height, left: r.left, right: r.right };
+  });
+
+test("the card's structure: a 320 px flex column that clips, a header, a scrolling list and rows, down to their sizes and type (11)", async ({
+  page,
+}, testInfo) => {
+  testInfo.setTimeout(90_000);
+  await open(page, "/?e2e");
+  await stylesApplied(page);
+  await analyzedReference(page);
+  await openTraceCard(page);
+  await traced(page);
+  const card = traceCard(page);
+  // a request that hits the cache, so a HIT row exists
+  for (let i = 0; i < 9 && (await card.locator('[data-hit="true"]').count()) === 0; i++) {
+    const before = await tracesOf(page);
+    await card.getByRole("button", { name: "Next request" }).click();
+    await expect.poll(() => tracesOf(page)).toBe(before + 1);
+    await traced(page);
+    await page.waitForTimeout(300);
+  }
+  await expect(card.locator('[data-hit="true"]')).toHaveCount(1);
+  const line = await computed(page, "color", "var(--sf-line)");
+  const mono = /IBM Plex Mono/;
+  const soft = expect.soft;
+
+  // the card
+  const box = await sizeOf(card);
+  soft(box.width, "card width").toBe(320);
+  const host = await sizeOf(page.locator("[data-canvas-drop]"));
+  const cs = await styleOf(card, [
+    "position",
+    "z-index",
+    "display",
+    "flex-direction",
+    "overflow-x",
+    "overflow-y",
+    "max-width",
+  ]);
+  soft(cs.position, "card position").toBe("absolute");
+  soft(cs["z-index"], "card z-index").toBe("10");
+  soft(cs.display, "card display").toBe("flex");
+  soft(cs["flex-direction"], "card direction").toBe("column");
+  soft(cs["overflow-x"], "card overflow-x").toBe("hidden");
+  soft(cs["overflow-y"], "card overflow-y").toBe("hidden");
+  // it never grows past the canvas minus 30 px (a limit no window from 768 px up can reach)
+  soft(cs["max-width"], "card max-width").toBe("calc(100% - 30px)");
+  soft(host.width, "the canvas is wider than the card's limit").toBeGreaterThan(350);
+  // nothing of the canvas shows through its corner: the card is what is on top at its middle
+  const onTop = await card.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return !!hit && el.contains(hit);
+  });
+  soft(onTop, "the card is above the canvas").toBe(true);
+
+  // the header
+  const header = card.locator(":scope > div").first();
+  const hs = await styleOf(header, [
+    "display",
+    "align-items",
+    "flex-shrink",
+    "column-gap",
+    "padding-left",
+    "padding-right",
+    "padding-top",
+    "padding-bottom",
+    "border-bottom-width",
+    "border-bottom-style",
+    "border-bottom-color",
+  ]);
+  soft(hs.display, "header display").toBe("flex");
+  soft(hs["align-items"], "header align").toBe("center");
+  soft(hs["flex-shrink"], "header shrink").toBe("0");
+  soft(hs["column-gap"], "header gap").toBe("8px");
+  soft(hs["padding-left"], "header padding-left").toBe("12px");
+  soft(hs["padding-right"], "header padding-right").toBe("12px");
+  soft(hs["padding-top"], "header padding-top").toBe("8px");
+  soft(hs["padding-bottom"], "header padding-bottom").toBe("8px");
+  soft(parseFloat(hs["border-bottom-width"]), "header border").toBeGreaterThanOrEqual(1);
+  soft(hs["border-bottom-style"], "header border style").toBe("solid");
+  soft(hs["border-bottom-color"], "header border color").toBe(line);
+  const title = await styleOf(header.getByText("Traced request", { exact: true }), [
+    "font-size",
+    "font-weight",
+  ]);
+  soft(title["font-size"], "title size").toBe("12px");
+  soft(title["font-weight"], "title weight").toBe("600");
+  const total = await styleOf(card.getByTestId("trace-total"), ["font-size", "font-family"]);
+  soft(total["font-size"], "total size").toBe("11px");
+  soft(total["font-family"], "total font").toMatch(mono);
+
+  // the ‹ n/N › group sits at the header's right padding
+  const group = card.getByRole("group", { name: "Request number" });
+  const headerBox = await sizeOf(header);
+  const groupBox = await sizeOf(group);
+  soft(Math.abs(headerBox.right - 12 - groupBox.right), "group at the right padding").toBeLessThan(
+    1,
+  );
+  const gs = await styleOf(group, ["display", "align-items", "column-gap"]);
+  soft(gs.display, "group display").toBe("flex");
+  soft(gs["align-items"], "group align").toBe("center");
+  soft(gs["column-gap"], "group gap").toBe("4px");
+  const index = await styleOf(card.getByTestId("trace-index"), [
+    "min-width",
+    "text-align",
+    "font-size",
+    "font-family",
+    "font-variant-numeric",
+  ]);
+  soft(index["min-width"], "index min-width").toBe("34px");
+  soft(index["text-align"], "index align").toBe("center");
+  soft(index["font-size"], "index size").toBe("11px");
+  soft(index["font-family"], "index font").toMatch(mono);
+  soft(index["font-variant-numeric"], "index digits").toContain("tabular-nums");
+  const arrow = card.getByRole("button", { name: "Previous request" });
+  await expect(arrow).toHaveText("‹");
+  await expect(card.getByRole("button", { name: "Next request" })).toHaveText("›");
+  const arrowBox = await sizeOf(arrow);
+  soft([arrowBox.width, arrowBox.height], "arrow size").toEqual([24, 24]);
+  const arrowStyle = await styleOf(arrow, [
+    "display",
+    "align-items",
+    "justify-content",
+    "font-size",
+    "line-height",
+    "border-top-left-radius",
+    "opacity",
+  ]);
+  soft(arrowStyle.display, "arrow display").toBe("flex");
+  soft(arrowStyle["align-items"], "arrow align").toBe("center");
+  soft(arrowStyle["justify-content"], "arrow justify").toBe("center");
+  soft(arrowStyle["font-size"], "arrow glyph size").toBe("14px");
+  soft(arrowStyle["line-height"], "arrow line height").toBe("14px");
+  soft(parseFloat(arrowStyle["border-top-left-radius"]), "arrow radius").toBeGreaterThan(0);
+  // disabled (‹ at 1/10 or wherever it is not 1): dimmed
+  await expect(card.getByTestId("trace-index")).toBeVisible();
+  const prevDisabled = await arrow.isDisabled();
+  soft(parseFloat(arrowStyle.opacity), "arrow opacity").toBe(prevDisabled ? 0.4 : 1);
+
+  // the list
+  const list = card.getByTestId("trace-rows");
+  await expect(card.getByRole("list", { name: "Hops of the request" })).toHaveCount(1);
+  const ls = await styleOf(list, [
+    "overflow-y",
+    "flex-grow",
+    "min-height",
+    "padding-top",
+    "padding-bottom",
+  ]);
+  soft(ls["overflow-y"], "list overflow").toBe("auto");
+  soft(ls["flex-grow"], "list grow").toBe("1");
+  soft(ls["min-height"], "list min-height").toBe("0px");
+  soft(ls["padding-top"], "list padding-top").toBe("4px");
+  soft(ls["padding-bottom"], "list padding-bottom").toBe("4px");
+
+  // a row: the first (neutral) and the hit one
+  for (const which of ["first", "hit"] as const) {
+    const row = which === "first" ? traceRowEls(page).first() : card.locator('[data-hit="true"]');
+    const rs = await styleOf(row, [
+      "display",
+      "align-items",
+      "column-gap",
+      "padding-left",
+      "padding-right",
+      "padding-top",
+      "padding-bottom",
+      "font-size",
+    ]);
+    soft(rs.display, `${which} row display`).toBe("flex");
+    soft(rs["align-items"], `${which} row align`).toBe("center");
+    soft(rs["column-gap"], `${which} row gap`).toBe("8px");
+    soft(rs["padding-left"], `${which} row padding-left`).toBe("12px");
+    soft(rs["padding-right"], `${which} row padding-right`).toBe("12px");
+    soft(rs["padding-top"], `${which} row padding-top`).toBe("4px");
+    soft(rs["padding-bottom"], `${which} row padding-bottom`).toBe("4px");
+    soft(rs["font-size"], `${which} row size`).toBe("11px");
+
+    const circle = row.locator("[data-trace-circle]");
+    const cb = await sizeOf(circle);
+    soft([cb.width, cb.height], `${which} circle size`).toEqual([20, 20]);
+    const cc = await styleOf(circle, [
+      "display",
+      "align-items",
+      "justify-content",
+      "flex-shrink",
+      "border-top-left-radius",
+      "font-size",
+      "font-weight",
+      "font-family",
+    ]);
+    soft(cc.display, `${which} circle display`).toBe("flex");
+    soft(cc["align-items"], `${which} circle align`).toBe("center");
+    soft(cc["justify-content"], `${which} circle justify`).toBe("center");
+    soft(cc["flex-shrink"], `${which} circle shrink`).toBe("0");
+    soft(parseFloat(cc["border-top-left-radius"]), `${which} circle round`).toBeGreaterThanOrEqual(
+      10,
+    );
+    soft(cc["font-size"], `${which} circle size`).toBe("10px");
+    soft(cc["font-weight"], `${which} circle weight`).toBe("600");
+    soft(cc["font-family"], `${which} circle font`).toMatch(mono);
+
+    const rt = await styleOf(row.locator("[data-trace-route]"), [
+      "min-width",
+      "flex-grow",
+      "overflow-x",
+      "text-overflow",
+      "white-space",
+    ]);
+    soft(rt["min-width"], `${which} route min-width`).toBe("0px");
+    soft(rt["flex-grow"], `${which} route grow`).toBe("1");
+    soft(rt["overflow-x"], `${which} route overflow`).toBe("hidden");
+    soft(rt["text-overflow"], `${which} route ellipsis`).toBe("ellipsis");
+    soft(rt["white-space"], `${which} route wrap`).toBe("nowrap");
+
+    const rr = await styleOf(row.locator("[data-trace-result]"), [
+      "flex-shrink",
+      "font-size",
+      "font-family",
+      "font-weight",
+    ]);
+    soft(rr["flex-shrink"], `${which} result shrink`).toBe("0");
+    soft(rr["font-size"], `${which} result size`).toBe("10px");
+    soft(rr["font-family"], `${which} result font`).toMatch(mono);
+    // the highlighted label is bold; a plain READ is not
+    soft(rr["font-weight"], `${which} result weight`).toBe(which === "hit" ? "600" : "400");
+
+    const tm = row.locator("[data-trace-time]");
+    const tb = await sizeOf(tm);
+    soft(tb.width, `${which} time width`).toBe(52);
+    const ts = await styleOf(tm, ["flex-shrink", "text-align", "font-size", "font-family"]);
+    soft(ts["flex-shrink"], `${which} time shrink`).toBe("0");
+    soft(ts["text-align"], `${which} time align`).toBe("right");
+    soft(ts["font-size"], `${which} time size`).toBe("10px");
+    soft(ts["font-family"], `${which} time font`).toMatch(mono);
+  }
+});
+
+/** The boxes (viewport coordinates) the open card must not touch, by selector. */
+const KEEP_CLEAR = [
+  ".react-flow__controls",
+  ".react-flow__minimap",
+  '[data-testid="chaos-timeline"]',
+  '[data-testid="stage-dock"]',
+  '[data-testid="stage-rail"]',
+  '[data-testid="stage-panel"]',
+  '[data-testid="stage-topbar"]',
+  '[data-testid="minimap-toggle"]',
+  '[data-testid="trace-toggle"]',
+] as const;
+
+/** Where the card sits, against everything around it. */
+async function cardGeometry(page: Page) {
+  return page.evaluate((selectors) => {
+    const box = (sel: string) => {
+      const r = document.querySelector(sel)?.getBoundingClientRect();
+      return r && r.width > 0 && r.height > 0
+        ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+        : null;
+    };
+    const card = box('[data-testid="trace-card"]')!;
+    const others = Object.fromEntries(selectors.map((s) => [s, box(s)]));
+    const list = document.querySelector('[data-testid="trace-rows"]') as HTMLElement | null;
+    return {
+      card,
+      others,
+      overflowY: list ? getComputedStyle(list).overflowY : null,
+      listHeight: list?.clientHeight ?? 0,
+      listScrollHeight: list?.scrollHeight ?? 0,
+      rows: list?.children.length ?? 0,
+    };
+  }, KEEP_CLEAR);
+}
+
+/** The geometry, once two reads 200 ms apart agree (the observers have placed the card). */
+async function settledGeometry(page: Page) {
+  let last = JSON.stringify(await cardGeometry(page));
+  for (let i = 0; i < 30; i++) {
+    await page.waitForTimeout(200);
+    const now = await cardGeometry(page);
+    if (JSON.stringify(now) === last) return now;
+    last = JSON.stringify(now);
+  }
+  throw new Error("the card never settled");
+}
+
+function expectClear(g: Awaited<ReturnType<typeof cardGeometry>>, where: string) {
+  const { card } = g;
+  for (const [sel, other] of Object.entries(g.others)) {
+    if (!other) continue;
+    const hit =
+      card.left < other.right &&
+      other.left < card.right &&
+      card.top < other.bottom &&
+      other.top < card.bottom;
+    expect(hit, `${where}: the card meets ${sel}`).toBe(false);
+  }
+  const controls = g.others[".react-flow__controls"]!;
+  expect(Math.abs(card.left - controls.left), `${where}: left edge`).toBeLessThanOrEqual(1);
+  // 12 px above the highest of the zoom controls, the minimap and the chaos timeline
+  const tops = [".react-flow__controls", ".react-flow__minimap", '[data-testid="chaos-timeline"]']
+    .map((s) => g.others[s]?.top)
+    .filter((v): v is number => v !== undefined);
+  expect(
+    Math.abs(card.bottom - (Math.min(...tops) - 12)),
+    `${where}: bottom edge`,
+  ).toBeLessThanOrEqual(1);
+  // at least 12 px under the rail
+  expect(card.top, `${where}: top edge`).toBeGreaterThanOrEqual(
+    g.others['[data-testid="stage-rail"]']!.bottom + 11,
+  );
+  expect(g.overflowY, `${where}: the rows scroll`).toBe("auto");
+}
+
+for (const [width, height] of [
+  [1440, 900],
+  [1280, 800],
+  [1024, 768],
+] as const) {
+  for (const chaos of [false, true]) {
+    test(`the open card clears the controls, minimap, timeline, dock and cards at ${width}x${height}, ${chaos ? "with" : "without"} the chaos timeline, minimap shown or hidden (12)`, async ({
+      page,
+    }, testInfo) => {
+      testInfo.setTimeout(120_000);
+      await open(page, "/?e2e");
+      await stylesApplied(page);
+      // (the reference button lives in the wide top bar: load it there, then go to the size)
+      if (chaos) {
+        await playReference(page);
+        await killCache(page);
+      } else {
+        await analyzedReference(page);
+      }
+      await page.setViewportSize({ width, height });
+      await goToStep(page, "design"); // the dock is the Design step's
+      await expect(page.getByTestId("stage-dock")).toBeVisible();
+      await openTraceCard(page);
+      await traced(page);
+      for (const minimap of [false, true]) {
+        const shown = (await page.locator(".react-flow__minimap").count()) > 0;
+        if (shown !== minimap) await page.getByTestId("minimap-toggle").click();
+        await expect(page.locator(".react-flow__minimap")).toHaveCount(minimap ? 1 : 0);
+        const g = await settledGeometry(page);
+        expect(g.others['[data-testid="chaos-timeline"]'] !== null, "timeline shown").toBe(chaos);
+        expect(g.others[".react-flow__minimap"] !== null, "minimap shown").toBe(minimap);
+        expectClear(g, `${width}x${height} chaos=${chaos} minimap=${minimap}`);
+      }
+    });
+  }
+}
+
+test("the card's row list scrolls when its rows do not fit, and the card stays inside what is free (12)", async ({
+  page,
+}) => {
+  await open(page, "/?e2e");
+  await analyzedReference(page);
+  // the canvas does not start at the window's top: the card's `top` and `max-height` are relative to it
+  // (nor end at its bottom: the controls, and the card above them, rise with it)
+  await page.locator("[data-canvas-drop]").evaluate((el) => {
+    el.style.marginTop = "30px";
+    el.style.marginBottom = "20px";
+  });
+  await page.getByTestId("minimap-toggle").click(); // the minimap leaves the card the least room
+  await openTraceCard(page);
+  await traced(page);
+  expectClear(await settledGeometry(page), "1280x720");
+  // (the reference button lives in the wide top bar: it is loaded; the card follows the window as it
+  // goes short and narrow, the rail collapsing to icons)
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const g = await settledGeometry(page);
+  expect(g.rows).toBeGreaterThan(8);
+  expect(g.listScrollHeight, "more rows than fit").toBeGreaterThan(g.listHeight);
+  expectClear(g, "1024x768 minimap");
+  // the card is no taller than what is free: its top is the rail's bottom plus 12 px
+  const rail = g.others['[data-testid="stage-rail"]']!;
+  expect(Math.abs(g.card.top - (rail.bottom + 12))).toBeLessThanOrEqual(1);
+  // the last row is reachable by scrolling the list, and is out of sight until then
+  const list = page.getByTestId("trace-rows");
+  const last = traceRowEls(page).last();
+  const inList = () =>
+    last.evaluate((row) => {
+      const l = row.parentElement!.getBoundingClientRect();
+      const r = row.getBoundingClientRect();
+      return r.top >= l.top - 0.5 && r.bottom <= l.bottom + 0.5;
+    });
+  expect(await inList()).toBe(false);
+  await list.evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+  await expect.poll(inList).toBe(true);
+
+  // a window that only gets shorter (the rail keeps its size): the card shrinks with it
+  await page.setViewportSize({ width: 1024, height: 700 });
+  const shorter = await settledGeometry(page);
+  expectClear(shorter, "1024x700 minimap");
+  const railNow = shorter.others['[data-testid="stage-rail"]']!;
+  expect(Math.abs(shorter.card.top - (railNow.bottom + 12))).toBeLessThanOrEqual(1);
+  expect(shorter.card.bottom - shorter.card.top).toBeLessThan(g.card.bottom - g.card.top);
+
+  // the rail alone changes size (the window does not): expanded, it is shorter, and the card follows
+  await page.getByRole("button", { name: "Expand steps" }).click();
+  await expect
+    .poll(async () => (await cardGeometry(page)).others['[data-testid="stage-rail"]']!.bottom)
+    .not.toBe(railNow.bottom);
+  const expanded = await settledGeometry(page);
+  expectClear(expanded, "1024x700 rail expanded");
+  const railOpen = expanded.others['[data-testid="stage-rail"]']!;
+  expect(Math.abs(expanded.card.top - (railOpen.bottom + 12))).toBeLessThanOrEqual(1);
+});
+
+test("the card follows the chaos timeline when it moves without resizing: the dock closing sends it down (12)", async ({
+  page,
+}, testInfo) => {
+  testInfo.setTimeout(120_000);
+  await open(page, "/?e2e");
+  await playReference(page);
+  await killCache(page);
+  await goToStep(page, "design");
+  await expect(page.getByTestId("stage-dock")).toBeVisible();
+  await openTraceCard(page);
+  await traced(page);
+  const before = await settledGeometry(page);
+  expectClear(before, "dock open");
+  const timeline = '[data-testid="chaos-timeline"]';
+  const timelineTop = before.others[timeline]!.top;
+
+  // The dock's toggle in the top bar: the timeline drops to the canvas's bottom, same size
+  await page.getByRole("button", { name: "Toggle sidebar" }).click();
+  await expect(page.getByTestId("stage-dock")).toBeHidden();
+  const after = await settledGeometry(page);
+  expect(after.others[timeline]!.top, "the timeline moved down").toBeGreaterThan(timelineTop + 50);
+  expectClear(after, "dock closed");
+  expect(after.card.bottom).toBeGreaterThan(before.card.bottom + 50);
+});
+
+/** Every node box on screen against the card's: none meets it. */
+async function nodesMeetingCard(page: Page) {
+  return page.evaluate(() => {
+    const card = document.querySelector('[data-testid="trace-card"]')!.getBoundingClientRect();
+    return [...document.querySelectorAll(".react-flow__node")]
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return (
+          r.left < card.right && card.left < r.right && r.top < card.bottom && card.top < r.bottom
+        );
+      })
+      .map((el) => el.getAttribute("data-id"));
+  });
+}
+
+async function dragFromTo(
+  page: Page,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 10, from.y - 10, { steps: 3 });
+  await page.mouse.move(to.x, to.y, { steps: 10 });
+  await page.mouse.up();
+}
+
+test("the open card is a floating card: ten tap-adds never land under it, a drop on it adds nothing, Fit View clears it (13)", async ({
+  page,
+}, testInfo) => {
+  testInfo.setTimeout(120_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "/?e2e");
+  await stylesApplied(page);
+  await quickAdd(page, "Client");
+  await quickAdd(page, "App Server");
+  await connectSync(page, "client", "app-server");
+  await analyzeCold(page);
+  await goToStep(page, "design");
+  await openTraceCard(page);
+  await traced(page);
+  const card = traceCard(page);
+
+  // a drop on the card adds nothing
+  const tile = page.getByTestId("stage-dock").getByRole("button", {
+    name: "Add App Server to canvas",
+    exact: true,
+  });
+  const before = await nodesOf(page).count();
+  await dragFromTo(page, await center(tile), await center(card));
+  await page.waitForTimeout(150);
+  await expect(nodesOf(page)).toHaveCount(before);
+
+  // ten tap-adds: each new node clear of the card
+  for (let i = 0; i < 10; i++) {
+    await quickAdd(page, "App Server");
+    await expect(nodesOf(page)).toHaveCount(before + i + 1);
+    expect(await nodesMeetingCard(page), `after tap-add ${i + 1}`).toEqual([]);
+  }
+
+  // Fit View: nothing under the card afterwards
+  await page.getByRole("button", { name: "Fit View" }).click();
+  const viewport = () =>
+    page.locator(".react-flow__viewport").evaluate((el) => (el as HTMLElement).style.transform);
+  await expect
+    .poll(async () => {
+      const a = await viewport();
+      await page.waitForTimeout(400);
+      return a === (await viewport());
+    })
+    .toBe(true);
+  expect(await nodesMeetingCard(page), "after Fit View").toEqual([]);
+});
+
+test("without a snapshot the card shows its empty state, no rows, and requests no trace (14)", async ({
+  page,
+}) => {
+  await open(page, "/");
+  await quickAdd(page, "Client");
+  await quickAdd(page, "App Server");
+  await connectSync(page, "client", "app-server");
+  await openTraceCard(page);
+  const card = traceCard(page);
+  await expect(card.getByTestId("trace-empty")).toHaveText(
+    "Run the simulation or Analyze to see a traced request",
+  );
+  await expect(card.locator("[data-trace-row]")).toHaveCount(0);
+  await expect(card.getByTestId("trace-total")).toHaveCount(0);
+  await expect(card).toHaveAttribute("data-traces", "0");
+  // the controls have nothing to walk
+  await expect(card.getByRole("button", { name: "Next request" })).toBeDisabled();
+  // an edit of the design does not ask for one either
+  await quickAdd(page, "Cache / Redis");
+  await page.waitForTimeout(1_500);
+  await expect(card).toHaveAttribute("data-traces", "0");
+  await expect(card.getByTestId("trace-index")).toHaveText("1/10");
+
+  // a snapshot appears while the card is open: the card traces, once, and shows the rows
+  await analyzeCold(page);
+  await expect(card.getByTestId("trace-total")).toBeVisible(COLD);
+  await expect(card.getByTestId("trace-empty")).toHaveCount(0);
+  await expect(card.locator("[data-trace-row]").first()).toBeVisible();
+  expect(await tracesOf(page)).toBe(1);
+  await expect(card.getByRole("button", { name: "Next request" })).toBeEnabled();
+});
+
+test("with a snapshot and no entry point the card says so (14)", async ({ page }) => {
+  await open(page, "/?e2e");
+  await quickAdd(page, "App Server");
+  await analyzeCold(page);
+  await openTraceCard(page);
+  const card = traceCard(page);
+  await expect(card.getByText(NO_ENTRY_WARNING)).toBeVisible(COLD);
+  await expect(card.getByTestId("trace-no-entry")).toHaveText(
+    "No entry point: connect a Client or an entry node",
+  );
+  await expect(card.locator("[data-trace-row]")).toHaveCount(0);
+  await expect(card.getByTestId("trace-empty")).toHaveCount(0);
+  await expect(card.getByTestId("trace-total")).toHaveCount(0);
+  // there is no other request to walk to
+  await expect(card.getByRole("button", { name: "Previous request" })).toBeDisabled();
+  await expect(card.getByRole("button", { name: "Next request" })).toBeDisabled();
+});
+
+test("deleting the entry point while on request 2/10 says so, and neither arrow walks anywhere (14)", async ({
+  page,
+}, testInfo) => {
+  testInfo.setTimeout(90_000);
+  await open(page, "/?e2e");
+  await quickAdd(page, "Client");
+  await quickAdd(page, "App Server");
+  await connectSync(page, "client", "app-server");
+  await analyzeCold(page);
+  await openTraceCard(page);
+  await traced(page);
+  const card = traceCard(page);
+  const prev = card.getByRole("button", { name: "Previous request" });
+  const next = card.getByRole("button", { name: "Next request" });
+  await next.click();
+  await expect(card.getByTestId("trace-index")).toHaveText("2/10");
+  await expect(prev).toBeEnabled();
+  await traced(page);
+
+  // without the client the app server has no edges: nothing enters the design
+  await page.locator('.react-flow__node[data-id^="client-"]').click();
+  await page.keyboard.press("Delete");
+  await expect(nodesOf(page)).toHaveCount(1);
+  await expect(card.getByText(NO_ENTRY_WARNING)).toBeVisible(COLD);
+  await expect(card.getByTestId("trace-index")).toHaveText("2/10");
+  await expect(prev).toBeDisabled();
+  await expect(next).toBeDisabled();
+});
+
+test("the card's left edge follows the zoom controls' wherever they are (12)", async ({ page }) => {
+  await open(page, "/?e2e");
+  await stylesApplied(page);
+  await page.addStyleTag({ content: ".react-flow__controls { margin-left: 25px !important; }" });
+  await analyzedReference(page);
+  // and the canvas itself is not at the window's edge: the card's `left` is relative to it
+  await page.locator("[data-canvas-drop]").evaluate((el) => (el.style.marginLeft = "40px"));
+  await openTraceCard(page);
+  await traced(page);
+  const g = await settledGeometry(page);
+  const controls = g.others[".react-flow__controls"]!;
+  // (the style moved the controls off React Flow's 15 px, and the margin moved the canvas by 40)
+  expect(Math.abs(controls.left - (25 + 40))).toBeLessThanOrEqual(1);
+  expect(Math.abs(g.card.left - controls.left)).toBeLessThanOrEqual(1);
+});
+
+for (const [name, css] of [
+  ["display: none", { display: "none" }],
+  ["no width", { width: "0px", "border-width": "0px", padding: "0px" }],
+  ["no height", { height: "0px", "border-width": "0px", padding: "0px" }],
+] as const) {
+  test(`a neighbour with ${name} takes no room: it is not measured as a box (12)`, async ({
+    page,
+  }) => {
+    await open(page, "/?e2e");
+    await stylesApplied(page);
+    await analyzedReference(page);
+    await page.getByTestId("minimap-toggle").click();
+    await expect(page.locator(".react-flow__minimap")).toHaveCount(1);
+    // (inline and important: the minimap's own `md:!block` is layered and would win over a style tag)
+    const raw = await page.locator(".react-flow__minimap").evaluate((el, props) => {
+      for (const [p, v] of Object.entries(props))
+        (el as HTMLElement).style.setProperty(p, v, "important");
+      const r = el.getBoundingClientRect();
+      return { width: r.width, height: r.height };
+    }, css);
+    // exactly one dimension is empty (or both, for display: none)
+    expect(raw.width === 0 || raw.height === 0, `${name}: ${JSON.stringify(raw)}`).toBe(true);
+    if (name === "no width") expect(raw.height).toBeGreaterThan(0);
+    if (name === "no height") expect(raw.width).toBeGreaterThan(0);
+    await openTraceCard(page);
+    await traced(page);
+    const g = await settledGeometry(page);
+    expect(g.others[".react-flow__minimap"], "no box: it takes no room").toBeNull();
+    expectClear(g, `minimap with ${name}`);
+    // as tall as with no minimap at all: the card's bottom is 12 px above the zoom controls
+    expect(g.card.bottom - g.card.top).toBeGreaterThan(100);
+  });
+}
+
+test("a request that makes no calls says so", async ({ page }) => {
+  await open(page, "/?e2e");
+  await quickAdd(page, "Client");
+  await analyzeCold(page);
+  await openTraceCard(page);
+  const card = traceCard(page);
+  await expect(card.getByText("This request makes no calls.")).toBeVisible(COLD);
+  await expect(card.locator("[data-trace-row]")).toHaveCount(0);
+});
+
+/** A point on the request edge into a node (a response is the other way and has no rule of its own). */
+function edgePointInto(page: Page, target: string) {
+  return edgePoint(
+    page,
+    page.locator(`.react-flow__edge:not([data-id^="ret:"])[data-id*="${target}-"]`).first(),
+  );
+}
+
+/** client -> app server -> cache (reads) and database (writes, reads after a miss), analyzed. */
+async function analyzedLookAside(page: Page) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "/?e2e");
+  await stylesApplied(page);
+  await quickAdd(page, "Client");
+  await quickAdd(page, "App Server");
+  await quickAdd(page, "Cache / Redis");
+  await quickAdd(page, "SQL Database");
+  await connectSync(page, "client", "app-server");
+  await connectSync(page, "app-server", "cache");
+  await connectSync(page, "app-server", "sql-db");
+  // sized for the problem's peak, or the app server drops the request and the trace stops at it
+  for (const node of ["app-server", "cache", "sql-db"]) {
+    await page.locator(`.react-flow__node[data-id^="${node}-"]`).click();
+    const field = page.getByLabel("Instances", { exact: true });
+    await field.fill("1000");
+    await field.press("Enter");
+    await expect(field).toHaveValue("1000");
+  }
+  await analyzeCold(page);
+}
+
+test("the card's total and rows equal the Flow tab's for read request #1: kind, number, time, route, round trip (15, 16)", async ({
+  page,
+}, testInfo) => {
+  testInfo.setTimeout(120_000);
+  await analyzedLookAside(page);
+  await openTab(page, "Flow");
+  const panel = page.getByTestId("flow-panel");
+  await expect(panel.getByTestId("flow-request")).toHaveText("Request #1");
+  await expect(panel.getByRole("button", { name: "Read" })).toHaveAttribute("aria-pressed", "true");
+  const flowTotal = panel.getByTestId("flow-total");
+  await expect(flowTotal).toBeVisible(COLD);
+
+  await openTraceCard(page);
+  await traced(page);
+  const total = traceCard(page).getByTestId("trace-total");
+  const ms = Number(await flowTotal.getAttribute("data-total-ms"));
+  expect(ms).toBeGreaterThan(0);
+  await expect(total).toHaveAttribute("data-total-ms", String(ms));
+  await expect(total).toHaveText(await flowTotal.innerText());
+  await expect(total).toHaveText(fmt(ms));
+
+  const arrows = await flowArrows(panel);
+  const rows = await cardRows(page);
+  // at least the client's call to the app server and the app server's to the cache, and their responses
+  expect(arrows.length).toBeGreaterThanOrEqual(4);
+  expect(arrows.some((a) => a.kind === "call" && a.to === CACHE_NAME)).toBe(true);
+  expect(rows).toHaveLength(arrows.length);
+  const calls = arrows.filter((a) => a.kind === "call");
+  let call = 0;
+  for (const [i, arrow] of arrows.entries()) {
+    const row = rows[i];
+    expect(row.kind, `row ${i} kind`).toBe(arrow.kind);
+    expect(row.n, `row ${i} n`).toBe(arrow.n);
+    expect(row.at, `row ${i} at`).toBe(arrow.at);
+    expect(row.route, `row ${i} route`).toBe(`${arrow.from} → ${arrow.to}`);
+    expect(row.time, `row ${i} time`).toBe(fmt(Number(arrow.at)));
+    // a call's title is the round trip the Flow tab shows over its arrow; no other row has one
+    if (arrow.kind === "call") expect(row.title, `row ${i} title`).toBe(calls[call++].ms);
+    else expect(row.title, `row ${i} title`).toBeNull();
+  }
+  // the cumulative times end at the total, and number the calls in start order
+  const entryBack = rows.filter((r) => r.kind === "response").at(-1)!;
+  expect(Number(entryBack.at)).toBeCloseTo(ms, 6);
+  expect(rows[0].n).toBe("1");
+});
+
+test("a call into the cache is HIT or MISS, a hit row is highlighted and no other is, colors by token, in both themes (17)", async ({
+  page,
+}, testInfo) => {
+  testInfo.setTimeout(120_000);
+  await open(page, "/?e2e");
+  await stylesApplied(page);
+  await analyzedReference(page);
+  await openTraceCard(page);
+  await traced(page);
+  const next = traceCard(page).getByRole("button", { name: "Next request" });
+  // the seeded sequence: walk to a request that hits the cache
+  for (
+    let i = 0;
+    i < 9 && (await traceCard(page).locator('[data-hit="true"]').count()) === 0;
+    i++
+  ) {
+    const before = await tracesOf(page);
+    await next.click();
+    await expect.poll(() => tracesOf(page)).toBe(before + 1);
+    await traced(page);
+    await page.waitForTimeout(300);
+  }
+  const hits = traceCard(page).locator('[data-hit="true"]');
+  await expect(hits).toHaveCount(1);
+  const rows = await cardRows(page);
+  const hitRow = rows.find((r) => r.hit === "true")!;
+  expect(hitRow.result).toBe("HIT");
+  expect(hitRow.kind).toBe("call");
+  expect(hitRow.route.endsWith(`→ ${CACHE_NAME}`)).toBe(true);
+  // every call row reads HIT, MISS or READ; the others OK, ASYNC
+  for (const r of rows) {
+    if (r.kind === "response") expect(["OK", "ERROR"]).toContain(r.result);
+    else if (r.kind === "async") expect(r.result).toBe("ASYNC");
+    else expect(r.result).toMatch(/^(HIT|MISS|READ)(, retry \d+)?$/);
+  }
+  expect(rows.some((r) => r.result === "ASYNC")).toBe(true);
+
+  for (const theme of THEMES) {
+    await setTheme(page, theme);
+    const soft = await computed(page, "backgroundColor", "var(--sf-accent-soft)");
+    const req = await computed(page, "backgroundColor", "var(--sf-req)");
+    const resp = await computed(page, "backgroundColor", "var(--sf-resp)");
+    const paint = await traceRowEls(page).evaluateAll((els) =>
+      els.map((el) => ({
+        kind: el.getAttribute("data-kind"),
+        hit: el.getAttribute("data-hit"),
+        bg: getComputedStyle(el).backgroundColor,
+        circle: getComputedStyle(el.querySelector("[data-trace-circle]")!).backgroundColor,
+        circleInk: getComputedStyle(el.querySelector("[data-trace-circle]")!).color,
+      })),
+    );
+    expect(paint.length, theme).toBe(rows.length);
+    const accentInk = await computed(page, "color", "var(--sf-accent-ink)");
+    for (const p of paint) {
+      if (p.hit === "true") expect(p.bg, `${theme} hit row`).toBe(soft);
+      else expect(p.bg, `${theme} ${p.kind} row`).not.toBe(soft);
+      expect(p.circle, `${theme} ${p.kind} circle`).toBe(p.kind === "response" ? resp : req);
+      // the number on the circle is the ink that reads on the accent, not the page's ink
+      expect(p.circleInk, `${theme} ${p.kind} number`).toBe(accentInk);
+    }
+    // only the hit row carries data-hit at all
+    expect(
+      rows.filter((r) => r.hit !== null).map((r) => r.hit),
+      `${theme} data-hit`,
+    ).toEqual(["true"]);
+    expect(paint.filter((p) => p.hit === "true")).toHaveLength(1);
+    // no result of a request that went well is painted as an error
+    const err = await computed(page, "color", "var(--sf-err)");
+    const colors = await traceRowEls(page).evaluateAll((els) =>
+      els.map((el) => getComputedStyle(el.querySelector("[data-trace-result]")!).color),
+    );
+    for (const c of colors) expect(c, `${theme} result color`).not.toBe(err);
+    // the HIT label is in ink, as the highlighted row's text; the other labels of this request
+    // are muted (it has no MISS row: the next test pins that label's color)
+    const ink = await computed(page, "color", "var(--sf-ink)");
+    const muted = await computed(page, "color", "var(--sf-muted)");
+    const labels = await traceRowEls(page).evaluateAll((els) =>
+      els.map((el) => {
+        const label = el.querySelector("[data-trace-result]")!;
+        return { text: label.textContent, color: getComputedStyle(label).color };
+      }),
+    );
+    for (const l of labels) {
+      expect(l.color, `${theme} ${l.text} label`).toBe(l.text === "HIT" ? ink : muted);
+    }
+    for (const text of ["HIT", "OK", "ASYNC"]) {
+      expect(
+        labels.some((l) => l.text === text),
+        `${theme} has a ${text} label`,
+      ).toBe(true);
+    }
+  }
+});
+
+test("a call into a cache that never hits is MISS, in the muted token, in both themes (17)", async ({
+  page,
+}, testInfo) => {
+  testInfo.setTimeout(120_000);
+  // the reference is read-only: a design of our own, its cache set to a hit rate of 0
+  await analyzedLookAside(page);
+  await page.locator('.react-flow__node[data-id^="cache-"]').click();
+  await openTab(page, "Props");
+  const hitRate = page.getByLabel("Hit rate", { exact: true });
+  await hitRate.fill("0");
+  await hitRate.press("Enter");
+  await expect(hitRate).toHaveValue("0");
+  await openTraceCard(page);
+  await traced(page);
+  const missLabels = traceCard(page).locator("[data-trace-result]", { hasText: /^MISS$/ });
+  // a MISS row is really there (and no hit), before its colour is read
+  await expect(missLabels).toHaveCount(1, COLD);
+  await expect(traceCard(page).locator('[data-hit="true"]')).toHaveCount(0);
+  const missRow = (await cardRows(page)).filter((r) => r.result === "MISS");
+  expect(missRow).toHaveLength(1);
+  expect(missRow[0].kind).toBe("call");
+  expect(missRow[0].route.endsWith(`→ ${CACHE_NAME}`)).toBe(true);
+  for (const theme of THEMES) {
+    await setTheme(page, theme);
+    const muted = await computed(page, "color", "var(--sf-muted)");
+    const ink = await computed(page, "color", "var(--sf-ink)");
+    expect(muted, `${theme} muted differs from ink`).not.toBe(ink);
+    const colors = await missLabels.evaluateAll((els) =>
+      els.map((el) => getComputedStyle(el).color),
+    );
+    expect(colors, `${theme} MISS label`).toEqual([muted]);
+  }
+});
+
+test("‹ n/N › walks ten read requests, one trace each, and the same index gives the same rows (18)", async ({
+  page,
+}, testInfo) => {
+  testInfo.setTimeout(120_000);
+  await open(page, "/?e2e");
+  await analyzedReference(page);
+  await openTraceCard(page);
+  await traced(page);
+  const card = traceCard(page);
+  const prev = card.getByRole("button", { name: "Previous request" });
+  const next = card.getByRole("button", { name: "Next request" });
+  const index = card.getByTestId("trace-index");
+  await expect(index).toHaveText("1/10");
+  await expect(prev).toBeDisabled();
+  await expect(next).toBeEnabled();
+
+  const total = card.getByTestId("trace-total");
+  const first = { rows: await cardRows(page), ms: await total.getAttribute("data-total-ms") };
+  const traces = await tracesOf(page);
+
+  await next.click();
+  await expect(index).toHaveText("2/10");
+  await expect(prev).toBeEnabled();
+  await expect.poll(() => tracesOf(page)).toBe(traces + 1);
+  await traced(page);
+  await page.waitForTimeout(500);
+  expect(await tracesOf(page), "exactly one trace for one click").toBe(traces + 1);
+
+  for (let i = 3; i <= 10; i++) {
+    await next.click();
+    await expect(index).toHaveText(`${i}/10`);
+  }
+  await expect(next).toBeDisabled();
+  await expect(prev).toBeEnabled();
+  await expect.poll(() => tracesOf(page)).toBe(traces + 9);
+
+  for (let i = 9; i >= 1; i--) {
+    await prev.click();
+    await expect(index).toHaveText(`${i}/10`);
+  }
+  await expect(prev).toBeDisabled();
+  await expect.poll(() => tracesOf(page)).toBe(traces + 18);
+  // the same design, seed and index: the same trace
+  await expect(total).toHaveAttribute("data-total-ms", first.ms!);
+  await expect.poll(() => cardRows(page)).toEqual(first.rows);
+
+  // closing and opening the card starts again at 1/10
+  await next.click();
+  await expect(index).toHaveText("2/10");
+  await traceToggle(page).click();
+  await traceToggle(page).click();
+  await expect(card.getByTestId("trace-index")).toHaveText("1/10");
+});
+
+test("a change to the design asks for one new trace (a param, a node, an edge's rule), moving a node asks for none (18)", async ({
+  page,
+}, testInfo) => {
+  testInfo.setTimeout(120_000);
+  await analyzedLookAside(page);
+  await goToStep(page, "design");
+  await openTraceCard(page);
+  await traced(page);
+  // (an Analyze can leave the load past its step: wait until a count holds for a second)
+  let seen = await tracesOf(page);
+  for (let i = 0; i < 10; i++) {
+    await page.waitForTimeout(1_000);
+    const now = await tracesOf(page);
+    if (now === seen) break;
+    seen = now;
+  }
+  const expectOneMore = async (what: string) => {
+    seen += 1;
+    await expect.poll(() => tracesOf(page), { message: what, ...COLD }).toBe(seen);
+    await page.waitForTimeout(1_000);
+    expect(await tracesOf(page), `${what}: exactly one`).toBe(seen);
+  };
+
+  // moving a node: positions are not what the trace depends on
+  const client = nodesOf(page).filter({ hasText: "Client" });
+  const at = await center(client);
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x + 48, at.y + 32, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(1_500);
+  expect(await tracesOf(page), "after moving a node").toBe(seen);
+
+  // a param that is not in the structure's signature (the instance count is)
+  await page.locator('.react-flow__node[data-id^="app-server-"]').click();
+  const service = page.getByLabel("Service time", { exact: true });
+  await service.fill("7");
+  await service.press("Enter");
+  await expect(service).toHaveValue("7");
+  await expectOneMore("a param");
+
+  // the structure's signature: the instance count (the selected node's metrics card is out of the way first)
+  await clickEmptyPane(page);
+  await page.locator('.react-flow__node[data-id^="cache-"]').click();
+  const instances = page.getByLabel("Instances", { exact: true });
+  await instances.fill("999");
+  await instances.press("Enter");
+  await expect(instances).toHaveValue("999");
+  await expectOneMore("the instance count");
+
+  // a node (the structure)
+  await quickAdd(page, "Load Balancer");
+  await expect(nodesOf(page)).toHaveCount(5);
+  await expectOneMore("a node");
+
+  // an edge's rule
+  const point = await edgePointInto(page, "app-server");
+  await page.mouse.click(point.x, point.y);
+  await page.getByLabel("Call rule").selectOption("fraction");
+  await expectOneMore("an edge's rule");
+
+  // only the wiring: the call goes async (its response is deleted); no param or rule changes
+  const onEdge = await edgePointInto(page, "app-server");
+  await page.mouse.click(onEdge.x, onEdge.y, { button: "right" });
+  const menu = page.getByRole("menu", { name: "Canvas actions" });
+  await expect(menu).toBeVisible();
+  await menu.getByRole("menuitemradio", { name: "Async", exact: true }).click();
+  await expect(page.locator('.react-flow__edge[data-id^="ret:"]')).toHaveCount(2); // of 3
+  await expectOneMore("a call made async");
+
+  // only the structure's signature: a new component, then its name (no param, edge or rule moves)
+  await quickAdd(page, "Custom Component");
+  const custom = page.locator('.react-flow__node[data-id^="custom-"]');
+  await expect(custom).toHaveCount(1);
+  await expectOneMore("a custom component");
+  await custom.getByText("Custom Component", { exact: true }).dblclick();
+  const name = custom.locator("input");
+  await expect(name).toBeFocused();
+  await name.fill("Embeddings Store");
+  await name.press("Enter");
+  await expect(custom.getByText("Embeddings Store", { exact: true })).toBeVisible();
+  await expectOneMore("a rename");
+});
+
+test("during a live run the card asks for no trace from ticks, and injecting a fault asks for exactly one (19)", async ({
+  page,
+}, testInfo) => {
+  testInfo.setTimeout(120_000);
+  await open(page, "/?e2e");
+  await stylesApplied(page);
+  await playReference(page);
+  await goToStep(page, "design"); // the dock puts the timeline above the zoom controls
+  await openTraceCard(page);
+  await traced(page);
+  const card = traceCard(page);
+  const settledTraces = async () => {
+    // (the first ticks may still move the load past the 1.25 step: wait until a count holds for 1.5 s)
+    let last = await tracesOf(page);
+    for (let i = 0; i < 20; i++) {
+      await page.waitForTimeout(1_500);
+      const now = await tracesOf(page);
+      if (now === last) return now;
+      last = now;
+    }
+    throw new Error("the trace count never settled");
+  };
+  const before = await settledTraces();
+  const t0 = await page.evaluate(
+    () =>
+      (
+        window as unknown as { __runtimeStore: { getState(): { latest: { t: number } } } }
+      ).__runtimeStore.getState().latest.t,
+  );
+  await page.waitForTimeout(3_000);
+  const t1 = await page.evaluate(
+    () =>
+      (
+        window as unknown as { __runtimeStore: { getState(): { latest: { t: number } } } }
+      ).__runtimeStore.getState().latest.t,
+  );
+  expect(t1, "the run kept going").toBeGreaterThan(t0 + 1);
+  expect(await tracesOf(page), "no trace from 3 s of ticks").toBe(before);
+
+  // inject: one new trace, and the cache's response fails
+  await killCache(page);
+  // (the chaos timeline appeared under the open card: the card made room for it)
+  const withTimeline = await settledGeometry(page);
+  expect(withTimeline.others['[data-testid="chaos-timeline"]']).not.toBeNull();
+  expectClear(withTimeline, "timeline after the card");
+  await expect.poll(() => tracesOf(page), COLD).toBe(before + 1);
+  await page.waitForTimeout(1_500);
+  expect(await tracesOf(page), "one trace for one fault").toBe(before + 1);
+  const failed = card.locator('[data-kind="response"]', { hasText: "ERROR" });
+  await expect(failed.first()).toBeVisible();
+  expect(await failed.first().locator("[data-trace-route]").innerText()).toMatch(
+    new RegExp(`^${CACHE_NAME} →`),
+  );
+  // ERROR is the error token, in both themes; the other results are not
+  for (const theme of THEMES) {
+    await setTheme(page, theme);
+    const err = await computed(page, "color", "var(--sf-err)");
+    const colors = await traceRowEls(page).evaluateAll((els) =>
+      els.map((el) => ({
+        result: el.querySelector("[data-trace-result]")!.textContent,
+        color: getComputedStyle(el.querySelector("[data-trace-result]")!).color,
+        weight: getComputedStyle(el.querySelector("[data-trace-result]")!).fontWeight,
+      })),
+    );
+    expect(
+      colors.some((c) => c.result === "ERROR"),
+      theme,
+    ).toBe(true);
+    for (const c of colors) {
+      if (c.result === "ERROR") expect(c.color, `${theme} ERROR`).toBe(err);
+      else expect(c.color, `${theme} ${c.result}`).not.toBe(err);
+      // an ERROR is bold like a HIT; MISS and the plain labels are not
+      expect(c.weight, `${theme} ${c.result} weight`).toBe(
+        c.result === "ERROR" || c.result === "HIT" ? "600" : "400",
+      );
+    }
+  }
+
+  // the run stops and its snapshot goes: the card is empty again, with no total and no rows, and
+  // on request 2/10 neither arrow has a trace to walk to
+  await card.getByRole("button", { name: "Next request" }).click();
+  await expect(card.getByTestId("trace-index")).toHaveText("2/10");
+  await openTab(page, "Simulate");
+  await page
+    .getByRole("region", { name: "Live traffic" })
+    .getByRole("button", { name: "Stop simulation" })
+    .click();
+  await expect(card.getByTestId("trace-empty")).toBeVisible();
+  await expect(card.getByTestId("trace-total")).toHaveCount(0);
+  await expect(card.locator("[data-trace-row]")).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Previous request" })).toBeDisabled();
+  await expect(card.getByRole("button", { name: "Next request" })).toBeDisabled();
+});
+
+test("on a read-only reference tab the card shows the reference's rows (20)", async ({ page }) => {
+  await open(page, "/?e2e");
+  await analyzedReference(page);
+  await expect(page.getByTestId("readonly-hint")).toBeVisible();
+  await openTab(page, "Flow");
+  const panel = page.getByTestId("flow-panel");
+  await expect(panel.getByTestId("flow-total")).toBeVisible(COLD);
+  await openTraceCard(page);
+  await traced(page);
+  const arrows = await flowArrows(panel);
+  const rows = await cardRows(page);
+  expect(rows.length).toBeGreaterThan(5);
+  expect(rows.map((r) => r.route)).toEqual(arrows.map((a) => `${a.from} → ${a.to}`));
+  expect(rows[0].route.startsWith("DNS →")).toBe(true);
+  expect(rows.every((r) => r.at !== null)).toBe(true);
 });

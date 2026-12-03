@@ -24,6 +24,8 @@ import { useAppStore } from "@/store/appStore";
 import "@xyflow/react/dist/style.css";
 import { nodeTypes } from "./nodes/nodeTypes";
 import { ChaosTimeline } from "./ChaosTimeline";
+import { TRACE_CARD_ID, TRACE_MIN_WIDTH, TraceCard } from "./TraceCard";
+import { useMinWidth } from "@/hooks/useBreakpoint";
 import { edgeTypes } from "./edges/edgeTypes";
 import { isReturnEdge, isValidHandlePair } from "@/domain/graph/returns";
 import { markEdgeConnected, prefersReducedMotion } from "@/store/motionStore";
@@ -177,6 +179,9 @@ export function DesignCanvas({
   const isReadOnly = useIsActiveTabReadOnly();
   const minimapVisible = useAppStore((s) => s.minimapVisible);
   const toggleMinimap = useAppStore((s) => s.toggleMinimap);
+  const traceCardOpen = useAppStore((s) => s.traceCardOpen);
+  const toggleTraceCard = useAppStore((s) => s.toggleTraceCard);
+  const traceAllowed = useMinWidth(TRACE_MIN_WIDTH);
   const penMode = usePenStore((s) => s.mode);
   const penActive = penMode !== "off";
 
@@ -411,14 +416,29 @@ export function DesignCanvas({
           </Controls>
           {/* Next to the zoom controls (bottom-left): the timeline starts to its right. */}
           <Panel position="bottom-left" className="!ml-[52px] hidden md:block">
-            <button
-              type="button"
-              onClick={toggleMinimap}
-              data-testid="minimap-toggle"
-              className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-400 shadow-sm hover:bg-zinc-800 hover:text-zinc-200"
-            >
-              {minimapVisible ? "Hide minimap" : "Show minimap"}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={toggleMinimap}
+                data-testid="minimap-toggle"
+                className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-400 shadow-sm hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                {minimapVisible ? "Hide minimap" : "Show minimap"}
+              </button>
+              {/* Not rendered below 768 px, like the card it opens */}
+              {traceAllowed && (
+                <button
+                  type="button"
+                  onClick={toggleTraceCard}
+                  aria-expanded={traceCardOpen}
+                  aria-controls={TRACE_CARD_ID}
+                  data-testid="trace-toggle"
+                  className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-400 shadow-sm hover:bg-zinc-800 hover:text-zinc-200"
+                >
+                  {traceCardOpen ? "Hide trace" : "Show trace"}
+                </button>
+              )}
+            </div>
           </Panel>
           {minimapVisible && (
             <MiniMap
@@ -437,6 +457,7 @@ export function DesignCanvas({
         <PenOverlay />
         <PenToolbar />
         <ChaosTimeline />
+        <TraceCard />
         {menu && <CanvasContextMenu menu={menu} onClose={closeMenu} />}
 
         {/* Read-only hint for reference tabs: centered at the top of what the cards leave */}
