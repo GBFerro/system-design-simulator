@@ -142,7 +142,8 @@ src/
                   sequenceLayout (request-flow: a RequestTrace → lifelines, call/response/async arrows, hit/miss marks for the Flow tab),
                   traceRows (the trace card's rows and result labels from the sequence layout, pure; `formatMs`),
                   lesson (the pilot lesson's measuring, pure: `measureLessonStep` builds a step's graph with `buildReferenceGraph` and measures it at the problem's peak through an injected `analyze`/`analyzeUnderFault`, `lessonChange` = the "What changed" lines, `checkClaims` = the claims of a step against its measurements),
-                  lessonFormat (how a "What changed" line words its values, pure: the app's own ms, %, req/s and currency formatters)  types/          shared interfaces
+                  lessonFormat (how a "What changed" line words its values, pure: the app's own ms, %, req/s and currency formatters)
+  types/          shared interfaces
 tests/
   unit/           vitest (pure logic: scoring, engine, traffic patterns, persistence, store actions;
                   architecture-map checks this map against src/)
