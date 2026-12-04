@@ -7,7 +7,8 @@ import { PROBLEMS } from "@/data/problems";
 import { isoArchetypeOf, isoTintOf } from "@/lib/iso";
 import { formatLessonMetric, formatSloTarget, lessonMetricLabel } from "@/lib/lessonFormat";
 import { INSTANCE_CARD_STEP } from "@/components/canvas/instanceGraph";
-import { TEXT_NODE_SIZE } from "@/lib/placement";
+import { CARD_FIT_MARGIN, TEXT_NODE_SIZE } from "@/lib/placement";
+import { cardInsets } from "@/lib/stageLayout";
 import { problemSlo } from "@/slo/slo";
 import { APP_STORAGE_KEY, STORE_VERSION } from "@/store/persistVersion";
 import { NO_ENTRY_WARNING } from "@/engine/constants";
@@ -2500,6 +2501,11 @@ test.describe("the lesson card", () => {
         innerHeight: window.innerHeight,
       }));
     const before = await measure();
+    // the tab's content fills the panel below the tabs, shrinks to it and clips what overflows it
+    const content = card(page).locator('xpath=ancestor::*[@role="tabpanel"][1]');
+    await expect(content).toHaveCSS("flex-grow", "1");
+    await expect(content).toHaveCSS("min-height", "0px");
+    await expect(content).toHaveCSS("overflow", "hidden");
     // the viewport is the panel's own height (inside the window), and the card overflows it
     expect(before.bottom).toBeLessThanOrEqual(before.innerHeight);
     expect(before.scrollable).toBeGreaterThan(40);
@@ -2682,6 +2688,190 @@ test.describe("the lesson card", () => {
     await next(page).click();
     await expect(structural("added")).toHaveCount(6);
     await expect(structural("instances")).toHaveCount(2);
+  });
+
+  test("the arrow between a before and an after is hidden from assistive technology; the tick boxes do not shrink", async ({
+    page,
+  }) => {
+    await openLesson(page);
+    // step 1 has no before, so no arrow
+    await expect(metricLines(page).locator("span", { hasText: "→" })).toHaveCount(0);
+    await next(page).click();
+    await expect(card(page)).toContainText("Step 2 of 5");
+    await expect(metricLines(page).first()).toBeVisible(MEASURED);
+    // one arrow on every line that has a before, and each is decorative
+    const withBefore = await metricLines(page).evaluateAll(
+      (els) => els.filter((el) => el.hasAttribute("data-before")).length,
+    );
+    expect(withBefore).toBeGreaterThan(0);
+    const arrows = metricLines(page).locator("span", { hasText: /^→$/ });
+    await expect(arrows).toHaveCount(withBefore);
+    for (const arrow of await arrows.all())
+      await expect(arrow).toHaveAttribute("aria-hidden", "true");
+    // the tick boxes keep their size when the line beside them is long
+    const boxes = card(page).getByRole("checkbox");
+    expect(await boxes.count()).toBeGreaterThan(0);
+    for (const box of await boxes.all()) await expect(box).toHaveCSS("flex-shrink", "0");
+  });
+
+  test("the boxes and buttons are worded as the design words them", async ({ page }) => {
+    await openLesson(page);
+    await expect(card(page).locator("[data-lesson-key-idea] p").first()).toHaveText("Key idea");
+    await expect(card(page).locator("[data-lesson-mistake] p").first()).toHaveText(
+      "Common mistake",
+    );
+    await expect(back(page)).toHaveAccessibleName("Back");
+    await expect(card(page).locator("[data-lesson-focus]")).toHaveAccessibleName("Show on canvas");
+  });
+
+  test("the Lesson tab is dressed like the other tabs of the panel", async ({ page }) => {
+    await openLesson(page);
+    const lesson = page.getByRole("tab", { name: "Lesson" });
+    const props = page.getByRole("tab", { name: "Props" });
+    await expect(lesson).toHaveAttribute("aria-selected", "true");
+    const read = (tab: Locator) =>
+      tab.evaluate((el) => {
+        const s = getComputedStyle(el);
+        return {
+          height: s.height,
+          fontSize: s.fontSize,
+          paddingLeft: s.paddingLeft,
+          paddingRight: s.paddingRight,
+          background: s.backgroundColor,
+          color: s.color,
+        };
+      });
+    /** The tab's style once its colours have stopped easing (two reads 100 ms apart agree). */
+    const dress = async (tab: Locator) => {
+      let previous = JSON.stringify(await read(tab));
+      for (let i = 0; i < 30; i++) {
+        await page.waitForTimeout(100);
+        const now = JSON.stringify(await read(tab));
+        if (now === previous) return JSON.parse(now) as Awaited<ReturnType<typeof read>>;
+        previous = now;
+      }
+      throw new Error("the tab's style never settled");
+    };
+    // both selected, one after the other: the same size, spacing, fill and tone
+    const selectedLesson = await dress(lesson);
+    await props.click();
+    await expect(props).toHaveAttribute("aria-selected", "true");
+    await expect(lesson).toHaveAttribute("aria-selected", "false");
+    expect(selectedLesson).toEqual(await dress(props));
+    expect(selectedLesson.height).toBe("28px");
+    // the selected tab is lit: its fill is not the unselected tab's
+    const unselectedLesson = await dress(lesson);
+    expect(selectedLesson.background).not.toBe(unselectedLesson.background);
+    // and the unselected Lesson tab is dressed as the unselected Props tab is
+    await lesson.click();
+    await expect(lesson).toHaveAttribute("aria-selected", "true");
+    expect(unselectedLesson).toEqual(await dress(props));
+  });
+
+  test("the card's fills, borders, cursors and rows are the design's, in both themes", async ({
+    page,
+  }) => {
+    await openLesson(page);
+    const root = card(page);
+    const soft = expect.soft;
+    /** What the browser computes for a property of an element with these classes. */
+    const probe = (classes: string, prop: string) =>
+      page.evaluate(
+        ([c, p]) => {
+          const el = document.createElement("span");
+          el.className = c;
+          document.body.appendChild(el);
+          const out = getComputedStyle(el).getPropertyValue(p);
+          el.remove();
+          return out;
+        },
+        [classes, prop],
+      );
+    const style = (el: Locator, prop: string) =>
+      el.evaluate((node, p) => getComputedStyle(node).getPropertyValue(p), prop);
+    // (step 1 carries a common mistake, so everything below is on screen at once)
+    expect(LESSON.steps[0].mistake).toBeTruthy();
+
+    for (const theme of THEMES) {
+      await setTheme(page, theme);
+      await expect(root).toContainText("Step 1 of 5");
+      const at = (what: string) => `${theme} ${what}`;
+
+      // the track: a block bar, orange up to the step and grey after it, hidden from assistive tech
+      const bars = root.locator("[data-reached]");
+      await expect(bars).toHaveCount(LESSON.steps.length);
+      const orange = await probe("bg-orange-500", "background-color");
+      const grey = await probe("bg-zinc-700", "background-color");
+      for (let i = 0; i < LESSON.steps.length; i++) {
+        const bar = bars.nth(i);
+        await soft(bar, at(`bar ${i} is decorative`)).toHaveAttribute("aria-hidden", "true");
+        soft(await style(bar, "display"), at(`bar ${i} display`)).toBe("block");
+        soft((await bar.boundingBox())!.height, at(`bar ${i} height`)).toBeGreaterThan(2);
+        soft(await style(bar, "background-color"), at(`bar ${i} fill`)).toBe(
+          i === 0 ? orange : grey,
+        );
+      }
+
+      // the key idea: a box with an orange rule on its left
+      const idea = root.locator("[data-lesson-key-idea]");
+      soft(await style(idea, "background-color"), at("key idea fill")).toBe(
+        await probe("bg-zinc-800", "background-color"),
+      );
+      soft(await style(idea, "border-top-color"), at("key idea border")).toBe(
+        await probe("border-zinc-700", "border-top-color"),
+      );
+      soft(await style(idea, "border-top-width"), at("key idea border width")).toBe("1px");
+      soft(await style(idea, "border-left-color"), at("key idea rule")).toBe(orange);
+      soft(await style(idea, "border-left-width"), at("key idea rule width")).toBe("2px");
+
+      // a metric line wraps, on the text baseline
+      const line = metricLines(page).first();
+      soft(await style(line, "display"), at("metric line display")).toBe("flex");
+      soft(await style(line, "flex-wrap"), at("metric line wrap")).toBe("wrap");
+      soft(await style(line, "align-items"), at("metric line align")).toBe("baseline");
+      // the p99 line names its target in parentheses
+      await soft(root.locator('[data-metric="p99"] span').last(), at("p99 target")).toHaveText(
+        `(${formatSloTarget(problemSlo(URL_SHORTENER.requirements).latency.thresholdMs)})`,
+      );
+
+      // an "In the interview, say" item: the label is clickable, the box sits on the first line
+      const say = root.locator("label").first();
+      soft(await style(say, "display"), at("say display")).toBe("flex");
+      soft(await style(say, "cursor"), at("say cursor")).toBe("pointer");
+      soft(await style(say, "align-items"), at("say align")).toBe("flex-start");
+
+      // "Show on canvas": its row wraps; the button is outlined, as Back is
+      const focus = root.locator("[data-lesson-focus]");
+      const focusRow = focus.locator("xpath=..");
+      soft(await style(focusRow, "flex-wrap"), at("focus row wrap")).toBe("wrap");
+      soft(await style(focusRow, "align-items"), at("focus row align")).toBe("center");
+      const nav = back(page).locator("xpath=..");
+      soft(await style(nav, "justify-content"), at("nav spread")).toBe("space-between");
+      soft(await style(nav, "align-items"), at("nav align")).toBe("center");
+      for (const [name, button] of [
+        ["Show on canvas", focus],
+        ["Back", back(page)],
+      ] as const) {
+        const border = await style(button, "border-top-color");
+        soft(border, at(`${name} is outlined`)).not.toBe("rgba(0, 0, 0, 0)");
+        soft(border, at(`${name} is outlined`)).not.toBe("transparent");
+      }
+
+      // the mistake box: an amber wash and rule
+      const mistake = root.locator("[data-lesson-mistake]");
+      await expect(mistake).toBeVisible();
+      soft(await style(mistake, "background-color"), at("mistake fill")).toBe(
+        await probe("bg-amber-500/10", "background-color"),
+      );
+      soft(await style(mistake, "border-top-color"), at("mistake border")).toBe(
+        await probe("border-amber-500/40", "border-top-color"),
+      );
+      soft(await style(mistake, "border-top-width"), at("mistake border width")).toBe("1px");
+      // Back is outlined, Next is the filled button
+      soft(await style(back(page), "background-color"), at("Back is not Next's fill")).not.toBe(
+        await style(next(page), "background-color"),
+      );
+    }
   });
 
   test("the cost line follows the display currency", async ({ page }) => {
@@ -2959,13 +3149,36 @@ test.describe("the lesson card", () => {
 
   const nodeSelector = (componentId: string) => `.react-flow__node[data-id^="${componentId}-"]`;
 
+  /** The part of the canvas the floating cards leave, in screen px (`framedViewport`'s free part). */
+  async function freeArea(page: Page) {
+    const read = await page.evaluate(() => {
+      const box = (el: Element) => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+      };
+      return {
+        canvas: box(document.querySelector(".react-flow")!),
+        stage: [...document.querySelectorAll("[data-stage-card]")]
+          .map(box)
+          .filter((r) => r.right > r.left && r.bottom > r.top),
+      };
+    });
+    const inset = cardInsets(read.canvas, read.stage);
+    return {
+      left: read.canvas.left + inset.left,
+      top: read.canvas.top + inset.top,
+      right: read.canvas.right - inset.right,
+      bottom: read.canvas.bottom - inset.bottom,
+    };
+  }
+
   /**
    * Click Show on canvas and read the viewport on every frame that follows, all inside the page (a
    * round trip to the test would take longer than the glide itself).
    */
-  const clickAndWatchViewport = (page: Page) =>
+  const clickAndWatchViewport = (page: Page, span = 600) =>
     page.evaluate(
-      () =>
+      (span) =>
         new Promise<{
           start: { x: number; y: number; zoom: number };
           frames: { t: number; x: number; y: number; zoom: number }[];
@@ -2982,11 +3195,12 @@ test.describe("the lesson card", () => {
           const t0 = performance.now();
           const tick = () => {
             frames.push({ t: performance.now() - t0, ...read() });
-            if (performance.now() - t0 < 600) requestAnimationFrame(tick);
+            if (performance.now() - t0 < span) requestAnimationFrame(tick);
             else resolve({ start, frames });
           };
           requestAnimationFrame(tick);
         }),
+      span,
     );
 
   /** Pan the canvas until the node is off the part of the canvas the cards leave. */
@@ -3048,6 +3262,16 @@ test.describe("the lesson card", () => {
     // one node is framed at 1:1 at most (the canvas's own first fit); the glide takes 300 ms, so
     // the view is polled until it has arrived (a read while it is on its way is a zoom below 1)
     await expect.poll(async () => (await viewportTransform(page)).zoom).toBeCloseTo(1, 2);
+    // ... and centred in the part of the canvas the cards leave (the node, not the whole design)
+    const offCentre = async () => {
+      const framed = (await page.locator(appServer).boundingBox())!;
+      const free = await freeArea(page);
+      return Math.max(
+        Math.abs(framed.x + framed.width / 2 - (free.left + free.right) / 2),
+        Math.abs(framed.y + framed.height / 2 - (free.top + free.bottom) / 2),
+      );
+    };
+    await expect.poll(offCentre).toBeLessThan(3);
     expect(await selected()).toEqual(picked);
     expect(await undo.isDisabled()).toBe(undoDisabled);
     expect(await storage(page)).toBe(stored);
@@ -3099,7 +3323,7 @@ test.describe("the lesson card", () => {
     await expect.poll(() => clearOfCards(page, lastCard)).toBe(true);
   });
 
-  test("Show on canvas zooms out below 0.57 to fit all the instance cards on a short window", async ({
+  test("Show on canvas zooms out to the zoom that fits all the instance cards in the part the cards leave", async ({
     page,
   }) => {
     // measured: the 5 cards frame at scale 1 at 720 px high, 0.82 at 560 and 0.52 at 440
@@ -3128,10 +3352,49 @@ test.describe("the lesson card", () => {
         return still;
       })
       .toBe(true);
-    // (the floor is 0.2: a floor of 0.6 or more would hold the view above this bound)
-    const settled = (await viewportTransform(page)).zoom;
-    expect(settled).toBeLessThan(0.57);
-    expect(settled).toBeGreaterThan(0.2);
+    // The zoom that frames the cards `CARD_FIT_MARGIN` px inside the part the stage cards leave,
+    // worked out from the DOM as `framedViewport` does: any floor above it holds the view above
+    // it, so the cards overflow what is left and the zoom reads higher than this.
+    const read = await page.evaluate(() => {
+      const box = (el: Element) => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+      };
+      const cards = [...document.querySelectorAll('.react-flow__node[data-id^="inst:"]')].map(box);
+      return {
+        zoom: new DOMMatrix(
+          getComputedStyle(document.querySelector(".react-flow__viewport")!).transform,
+        ).a,
+        canvas: box(document.querySelector(".react-flow")!),
+        stage: [...document.querySelectorAll("[data-stage-card]")]
+          .map(box)
+          .filter((r) => r.right > r.left && r.bottom > r.top),
+        instances: {
+          left: Math.min(...cards.map((c) => c.left)),
+          top: Math.min(...cards.map((c) => c.top)),
+          right: Math.max(...cards.map((c) => c.right)),
+          bottom: Math.max(...cards.map((c) => c.bottom)),
+        },
+      };
+    });
+    const inset = cardInsets(read.canvas, read.stage);
+    const free = {
+      width: read.canvas.right - read.canvas.left - inset.left - inset.right,
+      height: read.canvas.bottom - read.canvas.top - inset.top - inset.bottom,
+    };
+    // the cards' size in flow space: what is on screen over the zoom it is drawn at
+    const flow = {
+      width: (read.instances.right - read.instances.left) / read.zoom,
+      height: (read.instances.bottom - read.instances.top) / read.zoom,
+    };
+    const expected = Math.min(
+      (free.width - 2 * CARD_FIT_MARGIN) / flow.width,
+      (free.height - 2 * CARD_FIT_MARGIN) / flow.height,
+    );
+    // (the window is short enough for the zoom to fall below 1 and above the floor of 0.2)
+    expect(expected).toBeLessThan(0.7);
+    expect(expected).toBeGreaterThan(0.2);
+    expect(Math.abs(read.zoom - expected)).toBeLessThan(0.003);
     await expect.poll(() => clearOfCards(page, firstCard)).toBe(true);
     await expect.poll(() => clearOfCards(page, lastCard)).toBe(true);
   });
@@ -3153,18 +3416,24 @@ test.describe("the lesson card", () => {
   test("without reduced motion Show on canvas glides there", async ({ page }) => {
     await openLesson(page, { reference: true });
     await panAway(page, nodeSelector("app-server"));
-    const { frames } = await clickAndWatchViewport(page);
+    const { frames } = await clickAndWatchViewport(page, 1500);
     const last = frames[frames.length - 1];
-    // a frame 40 to 200 ms after the click is still on its way (the glide takes 300 ms)
+    // a frame 40 ms or more after the click is still on its way (a glide, not a jump)
     const during = frames.find((f) => f.t >= 40)!;
     expect(during.t).toBeLessThan(200);
     expect(Math.abs(during.x - last.x) + Math.abs(during.y - last.y)).toBeGreaterThan(5);
-    // ... and it is a short glide, not a slow drift: by the last frame (600 ms) the view has
-    // arrived and the next read finds it where it was
-    const settled = await viewportTransform(page);
-    expect(settled.x).toBeCloseTo(last.x, 0);
-    expect(settled.y).toBeCloseTo(last.y, 0);
-    expect(settled.zoom).toBeCloseTo(last.zoom, 3);
+    // The glide's length: the first frame from which the view stays within half a pixel of where
+    // it ends. The glide is 300 ms and the view arrives at 290 to 320 ms (measured); the bounds
+    // leave room for a busy CI frame yet fail for a jump (a 100 ms glide arrives at about 100 ms)
+    // and for a slow drift (a 1000 ms glide arrives at about 950 ms).
+    const away = (f: (typeof frames)[number]) =>
+      Math.abs(f.x - last.x) > 0.5 ||
+      Math.abs(f.y - last.y) > 0.5 ||
+      Math.abs(f.zoom - last.zoom) > 0.001;
+    const arrived = frames.findIndex((_, i) => !frames.slice(i).some(away));
+    const arrival = frames[arrived].t;
+    expect(arrival).toBeGreaterThan(200);
+    expect(arrival).toBeLessThan(700);
   });
 
   // -----------------------------------------------------------------------------------------
@@ -3202,6 +3471,10 @@ test.describe("the lesson card", () => {
     }
     await expect(fallback(page).getByText("No hints for this problem yet")).toHaveCount(0);
     await expect(fallback(page)).toContainText(`${TWITTER.title} has no guided lesson yet.`);
+    // the two sentences are one paragraph, a space apart
+    await expect(fallback(page).locator(":scope > p").first()).toHaveText(
+      `${TWITTER.title} has no guided lesson yet. Here is what the app teaches about the component you select, and the problem's hints.`,
+    );
     // each hint shows its title first, then its content
     for (const [k, hint] of TWITTER.hints.entries()) {
       const item = listUnder(page, "Hints").nth(k);
@@ -3226,6 +3499,12 @@ test.describe("the lesson card", () => {
     await expect(listUnder(page, "When to use")).toHaveText(concept.whenToUse);
     await expect(listUnder(page, "Key trade-offs")).toHaveText(concept.keyTradeoffs);
     await expect(listUnder(page, "In the interview, say")).toHaveText(concept.interviewTips);
+    // the concept's lists are bulleted
+    for (const heading of ["When to use", "Key trade-offs", "In the interview, say"])
+      await expect(listUnder(page, heading).first().locator("xpath=..")).toHaveCSS(
+        "list-style-type",
+        "disc",
+      );
     await expect(listUnder(page, "Hints")).toHaveCount(TWITTER.hints.length);
     await expect(
       fallback(page).getByText("Select a component to see what to say about it"),

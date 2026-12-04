@@ -232,10 +232,50 @@ describe("measureLessonStep: the problem's own SLO, costing and faults", () => {
     await expect(measureLessonStep(bad, 0, deps)).rejects.toThrow(/step 0 did not compile/);
   });
 
+  it("reads a fault whose target has no id (a global one) as it is, without looking for a node", async () => {
+    const fault = {
+      type: "traffic-spike" as const,
+      target: { kind: "global" as const },
+      intensity: 2,
+      durationSec: 1,
+    };
+    const global = oneStep("url-shortener", { fault });
+    const specs: unknown[] = [];
+    const m = await measureLessonStep(global, 0, {
+      ...deps,
+      analyzeUnderFault: (...a: Parameters<typeof analyzeUnderFault>) => {
+        specs.push(a[2]);
+        return analyzeUnderFault(...a);
+      },
+    });
+    expect(specs).toEqual([fault]);
+    const { nodes, edges } = buildLessonGraph(global, 0);
+    const { readsPerSec, writesPerSec } = problem.requirements;
+    const peak = readsPerSec + writesPerSec;
+    const direct = analyzeUnderFault(compileGraph(nodes, edges), peak, fault, {
+      readRatio: readsPerSec / peak,
+    });
+    expect(direct.ok).toBe(true);
+    if (!direct.ok) return;
+    expect(m.p99Ms).toBe(direct.steady.latency.p99Ms);
+    expect(m.throughputRps).toBe(direct.steady.throughputRps);
+  });
+
   it("measures a problem with no traffic without a NaN, with the engine's own read ratio", async () => {
     register("zz-idle", { readsPerSec: 0, writesPerSec: 0 });
     const idle = oneStep("zz-idle");
-    const m = await measureLessonStep(idle, 0, deps);
+    const configs: unknown[] = [];
+    const m = await measureLessonStep(idle, 0, {
+      ...deps,
+      analyze: (...a: Parameters<typeof analyze>) => {
+        configs.push(a[2]);
+        return analyze(...a);
+      },
+    });
+    // no traffic has no read ratio: the engine is asked with none (0 / 0 would be a NaN)
+    expect(configs).toHaveLength(1);
+    expect(configs[0]).toEqual({});
+    expect(Object.keys(configs[0] as object)).toEqual([]);
     expect(m.peakRps).toBe(0);
     for (const v of [m.p99Ms, m.errorRate, m.throughputRps, m.focusRps, m.costMonthly])
       expect(Number.isFinite(v)).toBe(true);
