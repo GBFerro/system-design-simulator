@@ -13,7 +13,9 @@ async function readClock(clock: Locator): Promise<number> {
 }
 
 async function openLiveTraffic(page: Page): Promise<Locator> {
-  await open(page, "/");
+  // (starts on the Simulate step: walking there from Design opens the Lesson tab, which measures
+  // its steps in the engine worker, and this spec asserts the worker is not there before play)
+  await open(page, "/", "simulate");
   await expect(page.locator(".react-flow")).toBeVisible();
   await page.getByTitle("Load reference solution").click();
   await expect(page.locator(".react-flow__node").first()).toBeVisible();

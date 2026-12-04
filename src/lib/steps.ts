@@ -8,6 +8,7 @@
 
 /** The tabs of the right panel. */
 export type RightTab =
+  | "lesson"
   | "properties"
   | "simulation"
   | "flow"
@@ -37,9 +38,9 @@ export const STEP_LABELS: Record<Step, string> = {
  */
 export const TOOLS_BY_STEP: Record<Step, readonly RightTab[]> = {
   problem: [],
-  design: ["properties", "flow"],
-  simulate: ["simulation", "flow", "properties"],
-  failures: ["chaos", "slo", "properties"],
+  design: ["lesson", "properties", "flow"],
+  simulate: ["lesson", "simulation", "flow", "properties"],
+  failures: ["lesson", "chaos", "slo", "properties"],
   evaluate: ["score", "advisor", "cost", "tradeoffs", "properties"],
 };
 
@@ -78,8 +79,13 @@ export const INTERVIEW_DEEP_DIVE_PHASE = 5;
 export const interviewCanvasVisible = (phase: number): boolean => phase >= INTERVIEW_DESIGN_PHASE;
 export const interviewPaletteVisible = (phase: number): boolean => phase === INTERVIEW_DESIGN_PHASE;
 
-/** The tools of the interview's canvas phases: High-Level Design shows Design + Simulate's, the Deep Dive the drill panel (no tabs). */
+/**
+ * The tools of the interview's canvas phases: High-Level Design shows Design + Simulate's, the Deep Dive the drill panel (no tabs).
+ * The Lesson tab is left out: it would hand the candidate the answer.
+ */
 export function interviewTools(phase: number): readonly RightTab[] {
   if (phase !== INTERVIEW_DESIGN_PHASE) return [];
-  return [...new Set([...TOOLS_BY_STEP.design, ...TOOLS_BY_STEP.simulate])];
+  return [...new Set([...TOOLS_BY_STEP.design, ...TOOLS_BY_STEP.simulate])].filter(
+    (tab) => tab !== "lesson",
+  );
 }
