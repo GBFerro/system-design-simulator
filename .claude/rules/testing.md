@@ -26,4 +26,5 @@ Before you call a slice done:
 A value pinned in a helper is not pinned where it is used. When a helper feeds a call site (a color,
 a token, a style, an argument), mutate the call site too: pass the wrong argument, put a literal in
 place of the helper, or drop the call. What only shows on the canvas (SVG, canvas 2D, the minimap)
-needs an e2e that reads the computed style or what is drawn; a unit test does not render it.
+needs an e2e that reads the computed style or what is drawn; a unit test does not render it. While the
+e2e suite is paused (`docs/testing.md`, "E2E"), do not run one: declare the mutation with that reason.

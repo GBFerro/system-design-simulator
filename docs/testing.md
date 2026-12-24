@@ -35,6 +35,13 @@ each with its reason, in `sensors/test-first-exempt.txt`.
 
 ## E2E
 
+**Paused (owner's decision, 2026-12-24), until the suite is reduced.** Nobody runs it: not CI, not a
+worker, not the cold audit. Do not delete or skip specs meanwhile. Prove behavior with unit tests, and
+list in the PR body, as unverified, what only an e2e would prove. A mutation that only an e2e would
+catch is declared there with that reason. To resume, set the repository variable `E2E_ENABLED` to
+`true` and remove this paragraph and the notes that point to it. The rest of this section applies
+again then.
+
 A change to navigation, layout or handles must run the whole e2e suite locally
 (`npm run test:e2e`), not only the specs of its area: specs that reach their screen through a removed
 control only fail far from the change (lesson L-014 in `.specs/LESSONS.md`).
@@ -50,7 +57,8 @@ One workflow, `.github/workflows/factory-gate.yml`, on every PR and on pushes to
 
 - `harness`: the sensors' tests and `scripts/check-harness.sh`.
 - `verify`: `bash scripts/verify.sh` (harness, lint, format, typecheck, unit tests, build and bundle
-  check), then the e2e suite and the Playwright report upload on failure.
+  check), then, when `E2E_ENABLED` is `true` (paused now, see above), the e2e suite and the Playwright
+  report upload on failure.
 - `secrets`: gitleaks.
 - `pr-policy`: the PR body must follow `.github/PULL_REQUEST_TEMPLATE.md`.
 
