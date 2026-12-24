@@ -64,6 +64,19 @@ function normalized(graph: ReturnType<typeof buildReferenceGraph>) {
 }
 
 describe("measureLessonStep", () => {
+  // Step 2's narrative says the throughput gain needs both the app tier and the database changes
+  it("loses throughput at step 2 without the second database instance, or without the app tier's", async () => {
+    for (const componentId of ["nosql-db", "app-server"]) {
+      const without = structuredClone(lesson);
+      const node = without.steps[1].graph.nodes.find((n) => n.componentId === componentId)!;
+      node.params = { ...node.params, instances: 1 };
+      const m = await measureLessonStep(without, 1, deps);
+      expect(metricValue(m, "throughput"), componentId).toBeLessThan(
+        metricValue(measured[1], "throughput"),
+      );
+    }
+  });
+
   it("is bit-identical when called twice", async () => {
     for (let i = 0; i < lesson.steps.length; i++) {
       const a = await measureLessonStep(lesson, i, deps);

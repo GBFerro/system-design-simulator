@@ -8,7 +8,7 @@ import { getComponentById } from "@/data/components";
 import { getConceptByComponentId } from "@/data/conceptLibrary";
 import { getLessonByProblemId, LESSON_KIND_LABELS, type Lesson } from "@/data/lessons";
 import { getProblemById } from "@/data/problems";
-import { framedViewportNow } from "@/lib/framing";
+import { framedViewportFrom } from "@/lib/framing";
 import { lessonChange, measureLesson, type LessonMeasurement } from "@/lib/lesson";
 import {
   formatLessonMetric,
@@ -288,7 +288,8 @@ const FOCUS_GLIDE_MS = 300;
 
 /**
  * "Show on canvas": the camera moves to the step's focus component, in the part of the canvas the
- * floating cards leave. A view change only: no selection, no undo entry, no store write.
+ * floating cards, or the phone's bottom sheet, leave. A view change only: no selection, no undo
+ * entry, no store write.
  */
 function ShowOnCanvas({ componentId, label }: { componentId: string; label: string }) {
   const { getNodes, getNodesBounds, setViewport } = useReactFlow();
@@ -301,13 +302,13 @@ function ShowOnCanvas({ componentId, label }: { componentId: string; label: stri
       )?.id,
   );
 
-  const show = () => {
+  const show = (button: Element) => {
     // (an expanded node is drawn as its instance cards: frame them together)
     const drawn = getNodes()
       .filter((n) => n.id === nodeId || (n.data as { nodeId?: string }).nodeId === nodeId)
       .map((n) => n.id);
     if (drawn.length === 0) return;
-    const view = framedViewportNow(getNodesBounds(drawn), FOCUS_ZOOM);
+    const view = framedViewportFrom(getNodesBounds(drawn), button, FOCUS_ZOOM);
     if (view) void setViewport(view, { duration: prefersReducedMotion() ? 0 : FOCUS_GLIDE_MS });
   };
 
@@ -319,7 +320,7 @@ function ShowOnCanvas({ componentId, label }: { componentId: string; label: stri
         size="sm"
         disabled={!nodeId}
         aria-describedby={nodeId ? undefined : hintId}
-        onClick={show}
+        onClick={(e) => show(e.currentTarget)}
       >
         <Crosshair aria-hidden="true" />
         Show on canvas

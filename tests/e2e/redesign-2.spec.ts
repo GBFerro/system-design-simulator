@@ -3436,6 +3436,212 @@ test.describe("the lesson card", () => {
     expect(arrival).toBeLessThan(700);
   });
 
+  // On a phone the Lesson tab is in the bottom sheet, which is laid over the lower part of the
+  // canvas: what Show on canvas frames must land in the strip the sheet leaves (criterion 27)
+  test.describe("on a phone", () => {
+    test.use({ hasTouch: true });
+
+    const sheet = (page: Page) => page.locator("[data-bottom-sheet]");
+    const PHONES = [
+      { width: 375, height: 812 },
+      { width: 390, height: 844 },
+    ];
+    const INSTANCE_CARDS = '.react-flow__node[data-id^="inst:"]';
+
+    /** Go phone-sized and open the Lesson tab in the bottom sheet. */
+    async function lessonInSheet(page: Page, size: { width: number; height: number }) {
+      await page.setViewportSize(size);
+      await page.getByRole("button", { name: "Toggle properties panel" }).click();
+      await sheet(page).getByRole("tab", { name: "Lesson" }).click();
+      await expect(metricLines(page).first()).toBeVisible(MEASURED);
+      // the sheet has slid in: it takes 70% of the height
+      await expect
+        .poll(async () => (await sheet(page).boundingBox())!.y)
+        .toBeLessThan(size.height * 0.3 + 1);
+    }
+
+    /** The reference on the canvas (its button lives in the wide top bar: load it first). */
+    async function loadReference(page: Page) {
+      await open(page, "/?e2e");
+      await page.getByTitle("Load reference solution").click();
+      await expect(flowNode(page, "app-server")).toBeVisible();
+    }
+
+    /**
+     * Whether every element of `selector` is whole in the strip of canvas the sheet leaves, below
+     * what is laid over the canvas's top (the read-only hint and the pen toolbar).
+     */
+    const inStrip = (page: Page, selector: string) =>
+      page.evaluate((sel) => {
+        const box = (el: Element) => el.getBoundingClientRect();
+        const canvas = box(document.querySelector(".react-flow")!);
+        const covers = ['[data-testid="readonly-hint"]', '[data-testid="pen-toolbar"]'].map(
+          (s) => box(document.querySelector(s)!).bottom,
+        );
+        const top = Math.max(canvas.top, ...covers);
+        const bottom = box(document.querySelector("[data-bottom-sheet]")!).top;
+        const all = [...document.querySelectorAll(sel)];
+        return (
+          all.length > 0 &&
+          all.every((el) => {
+            const r = box(el);
+            return (
+              r.left >= canvas.left && r.right <= canvas.right && r.top >= top && r.bottom <= bottom
+            );
+          })
+        );
+      }, selector);
+
+    for (const size of PHONES) {
+      const at = `${size.width}x${size.height}`;
+
+      test(`at ${at} Show on canvas frames the focus node above the sheet, changing no selection, undo entry or graph`, async ({
+        page,
+      }) => {
+        await loadReference(page);
+        await flowNode(page, "cache").click();
+        await expect(flowNode(page, "cache")).toHaveClass(/\bselected\b/);
+        const selected = () =>
+          page
+            .locator(".react-flow__node.selected")
+            .evaluateAll((els) => els.map((e) => e.getAttribute("data-id")));
+        const picked = await selected();
+        const undo = page.getByRole("button", { name: "Undo", exact: true });
+        const undoDisabled = await undo.isDisabled();
+        await lessonInSheet(page, size);
+
+        const appServer = nodeSelector("app-server");
+        expect(await inStrip(page, appServer)).toBe(false);
+        const stored = await storage(page);
+        await focusButton(page).tap();
+        await expect.poll(() => inStrip(page, appServer)).toBe(true);
+        // ... and it is the focus node that is framed: it sits in the middle of the canvas's width
+        await expect
+          .poll(async () => {
+            const node = (await page.locator(appServer).boundingBox())!;
+            return Math.abs(node.x + node.width / 2 - size.width / 2);
+          })
+          .toBeLessThan(3);
+        expect(await selected()).toEqual(picked);
+        expect(await storage(page)).toBe(stored);
+
+        // step 2's focus is the database
+        await next(page).tap();
+        await expect(card(page).getByText(`Focus: ${label("nosql-db")}`)).toBeVisible();
+        await focusButton(page).tap();
+        await expect.poll(() => inStrip(page, nodeSelector("nosql-db"))).toBe(true);
+        expect(await selected()).toEqual(picked);
+
+        await page.setViewportSize({ width: 1440, height: 900 });
+        expect(await undo.isDisabled()).toBe(undoDisabled);
+      });
+
+      test(`at ${at} Show on canvas frames every instance card of an expanded node above the sheet`, async ({
+        page,
+      }) => {
+        await loadReference(page);
+        await flowNode(page, "app-server")
+          .getByRole("button", { name: "Show the 45 instances" })
+          .click();
+        await expect(page.getByTestId("instance-card")).toHaveCount(5);
+        await lessonInSheet(page, size);
+
+        expect(await inStrip(page, INSTANCE_CARDS)).toBe(false);
+        await focusButton(page).tap();
+        await expect.poll(() => inStrip(page, INSTANCE_CARDS)).toBe(true);
+      });
+    }
+
+    // Below 768 px but tall (a tablet held upright in a split view): the strip is roomy
+    test("where the strip is roomy one node is framed at 1:1 at most", async ({ page }) => {
+      await loadReference(page);
+      await lessonInSheet(page, { width: 600, height: 1500 });
+      await focusButton(page).tap();
+      await expect.poll(() => inStrip(page, nodeSelector("app-server"))).toBe(true);
+      await expect.poll(async () => (await viewportTransform(page)).zoom).toBeCloseTo(1, 2);
+    });
+
+    test("reduced motion: in the sheet Show on canvas moves the view at once", async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await loadReference(page);
+      await lessonInSheet(page, PHONES[0]);
+      const { start, frames } = await clickAndWatchViewport(page);
+      const last = frames[frames.length - 1];
+      expect({ x: last.x, y: last.y }).not.toEqual({ x: start.x, y: start.y });
+      const later = frames.find((f) => f.t >= 150)!;
+      expect(later.x).toBeCloseTo(last.x, 1);
+      expect(later.y).toBeCloseTo(last.y, 1);
+      expect(later.zoom).toBeCloseTo(last.zoom, 3);
+    });
+
+    test("without reduced motion Show on canvas in the sheet glides there", async ({ page }) => {
+      await loadReference(page);
+      await lessonInSheet(page, PHONES[0]);
+      const { frames } = await clickAndWatchViewport(page, 1500);
+      const last = frames[frames.length - 1];
+      const away = (f: (typeof frames)[number]) =>
+        Math.abs(f.x - last.x) > 0.5 ||
+        Math.abs(f.y - last.y) > 0.5 ||
+        Math.abs(f.zoom - last.zoom) > 0.001;
+      const arrival = frames[frames.findIndex((_, i) => !frames.slice(i).some(away))].t;
+      // the desktop glide's bounds: 300 ms, neither a jump nor a slow drift
+      expect(arrival).toBeGreaterThan(200);
+      expect(arrival).toBeLessThan(700);
+    });
+
+    /** What sticks out of the card sideways, and whether anything up to the sheet scrolls sideways. */
+    const sideways = (page: Page) =>
+      card(page).evaluate((root) => {
+        const bounds = root.getBoundingClientRect();
+        const out = [...root.querySelectorAll("*")]
+          .filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && (r.left < bounds.left - 0.5 || r.right > bounds.right + 0.5);
+          })
+          .map((el) => el.outerHTML.slice(0, 80));
+        for (let el: Element | null = root; el; el = el.parentElement) {
+          if (el.scrollWidth > el.clientWidth) out.push(`scrolls: ${el.outerHTML.slice(0, 80)}`);
+          if (el.hasAttribute("data-bottom-sheet")) break;
+        }
+        if (bounds.left < 0 || bounds.right > window.innerWidth) out.push("card off screen");
+        return out;
+      });
+
+    test("at 375 px the card fits the sheet on every step, with Back and Next in reach", async ({
+      page,
+    }) => {
+      await loadReference(page);
+      await lessonInSheet(page, PHONES[0]);
+      for (let i = 0; i < LESSON.steps.length; i++) {
+        await expect(card(page)).toContainText(`Step ${i + 1} of 5`);
+        await expect(metricLines(page).first()).toBeVisible(MEASURED);
+        expect(await sideways(page), `step ${i + 1}`).toEqual([]);
+        for (const button of [back(page), next(page)]) {
+          await button.scrollIntoViewIfNeeded();
+          await expect(button).toBeInViewport({ ratio: 1 });
+          // (a trial tap waits for the button to be the thing under the finger)
+          if (await button.isEnabled()) await button.tap({ trial: true });
+        }
+        if (i < LESSON.steps.length - 1) await next(page).tap();
+      }
+      await back(page).tap();
+      await expect(card(page)).toContainText("Step 4 of 5");
+    });
+
+    test("at 375 px a disabled Show on canvas says why, in full", async ({ page }) => {
+      // an empty canvas has no node of the step's focus component
+      await open(page, "/?e2e");
+      await lessonInSheet(page, PHONES[0]);
+      await expect(focusButton(page)).toBeDisabled();
+      await expect(back(page)).toBeDisabled();
+      const hint = card(page).getByText("Not on this canvas");
+      await hint.scrollIntoViewIfNeeded();
+      await expect(hint).toBeInViewport({ ratio: 1 });
+      await expect(focusButton(page)).toBeInViewport({ ratio: 1 });
+      expect(await sideways(page)).toEqual([]);
+    });
+  });
+
   // -----------------------------------------------------------------------------------------
   // Criterion 29: the fallback
   // -----------------------------------------------------------------------------------------

@@ -170,6 +170,16 @@ describe("lessons data", () => {
     expect(steps[0].graph).not.toBe(steps[1].graph);
   });
 
+  it("says in step 2 that the database gets a second instance too, and that the gain needs it", () => {
+    const [one, two] = LESSONS["url-shortener"].steps;
+    const database = (step: typeof one) =>
+      step.graph.nodes.find((n) => n.componentId === "nosql-db")!.params?.instances;
+    expect(database(one)).toBeUndefined();
+    expect(database(two)).toBe(2);
+    expect(two.narrative).toContain("The database gets a second instance as well");
+    expect(two.narrative).toContain("the gain in throughput needs both changes");
+  });
+
   it("gives the Problem and Technique steps a mistake box, the Summary none", () => {
     const steps = LESSONS["url-shortener"].steps;
     expect(steps.map((s) => s.mistake !== undefined)).toEqual([true, true, true, true, false]);
