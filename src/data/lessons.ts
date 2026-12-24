@@ -161,7 +161,7 @@ export const LESSONS: Record<string, Lesson> = {
         kind: "technique",
         title: "Scale the app tier out",
         narrative:
-          "The app server holds no state, so you can run many identical copies behind a load balancer and add more as traffic grows. The load balancer is itself run as more than one instance so it is not a single point of failure. The app tier stops being the limit, and the bottleneck moves to the next tier: the database now receives every single request.",
+          "The app server holds no state, so you can run many identical copies behind a load balancer and add more as traffic grows. The load balancer is itself run as more than one instance so it is not a single point of failure. The app tier stops being the limit, and the bottleneck moves to the next tier: the database now receives every single request. The database gets a second instance as well, and the gain in throughput needs both changes.",
         keyIdea:
           "Scaling a stateless tier out adds capacity almost linearly, but it only moves the bottleneck to the next tier. The stateful tier, the database, is the hard one to scale.",
         say: [

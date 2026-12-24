@@ -1,5 +1,12 @@
 import { getViewportForBounds, type Viewport } from "@xyflow/react";
-import { CARD_FIT_MARGIN, openCards, toPlain, type Rect } from "@/lib/placement";
+import {
+  BOTTOM_SHEET_ATTR,
+  CARD_FIT_MARGIN,
+  openCards,
+  paddingAboveSheet,
+  toPlain,
+  type Rect,
+} from "@/lib/placement";
 import { cardInsets, type PlainRect } from "@/lib/stageLayout";
 
 /**
@@ -55,4 +62,30 @@ export function framedViewportNow(
 ): Viewport | null {
   const rect = document.querySelector(".react-flow")?.getBoundingClientRect();
   return rect ? framedViewport(bounds, toPlain(rect), openCards(document), zoom) : null;
+}
+
+/** The strip above the mobile bottom sheet is short: a stack of instance cards needs about 0.1. */
+const SHEET_MIN_ZOOM = 0.05;
+
+/**
+ * The viewport that frames `bounds` from a panel's button `from`: in the mobile bottom sheet, in
+ * the canvas strip above the sheet (`paddingAboveSheet`); anywhere else, `framedViewportNow`. Not
+ * `fitView`: that re-adopts the nodes, which can set off the canvas's pending first fit.
+ */
+export function framedViewportFrom(
+  bounds: Rect,
+  from: Element,
+  zoom: { minZoom: number; maxZoom: number },
+): Viewport | null {
+  if (!from.closest(`[${BOTTOM_SHEET_ATTR}]`)) return framedViewportNow(bounds, zoom);
+  const rect = document.querySelector(".react-flow")?.getBoundingClientRect();
+  if (!rect) return null;
+  return getViewportForBounds(
+    bounds,
+    rect.width,
+    rect.height,
+    SHEET_MIN_ZOOM,
+    zoom.maxZoom,
+    paddingAboveSheet(from, 0.2),
+  );
 }
