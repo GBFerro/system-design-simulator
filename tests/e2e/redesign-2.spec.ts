@@ -3618,7 +3618,8 @@ test.describe("the lesson card", () => {
         expect(await sideways(page), `step ${i + 1}`).toEqual([]);
         for (const button of [back(page), next(page)]) {
           await button.scrollIntoViewIfNeeded();
-          await expect(button).toBeInViewport({ ratio: 1 });
+          // (whole, less the fraction of a pixel a scroll position can round away)
+          await expect(button).toBeInViewport({ ratio: 0.95 });
           // (a trial tap waits for the button to be the thing under the finger)
           if (await button.isEnabled()) await button.tap({ trial: true });
         }
@@ -3636,8 +3637,9 @@ test.describe("the lesson card", () => {
       await expect(back(page)).toBeDisabled();
       const hint = card(page).getByText("Not on this canvas");
       await hint.scrollIntoViewIfNeeded();
-      await expect(hint).toBeInViewport({ ratio: 1 });
-      await expect(focusButton(page)).toBeInViewport({ ratio: 1 });
+      // (whole, less the fraction of a pixel a scroll position can round away: 0.994 on Linux)
+      await expect(hint).toBeInViewport({ ratio: 0.95 });
+      await expect(focusButton(page)).toBeInViewport({ ratio: 0.95 });
       expect(await sideways(page)).toEqual([]);
     });
   });
