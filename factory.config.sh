@@ -26,7 +26,8 @@ FACTORY_CHECK_BUILD='npm run build && npm run bundle:check'
 # Playwright e2e is a named check on purpose NOT in FACTORY_CHECKS: it takes minutes and needs a
 # browser, too slow for the receipt every push needs. CI runs it after verify (`bash scripts/verify.sh
 # e2e`, which writes no receipt), on the production build that verify just made. Run it locally for a
-# change to navigation, layout or handles.
+# change to navigation, layout or handles. PAUSED for now: neither CI nor anyone runs it, see
+# docs/testing.md, "E2E".
 FACTORY_CHECK_E2E='npx playwright install chromium >/dev/null && npm run test:e2e'
 
 # Checks run at the end of every agent turn that changed files (sensors/verify-on-stop.sh).

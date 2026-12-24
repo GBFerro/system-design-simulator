@@ -26,8 +26,8 @@ npm run bundle:check # after build: initial JS of / vs bundle-baseline.json (max
 
 Unit tests (`tests/unit/**/*.test.ts`, vitest) cover pure logic: scoring, engine, traffic patterns,
 persistence, store actions, data. Editor behavior goes in Playwright (`tests/e2e`, one spec per
-feature area; shared helpers in `helpers.ts`: import them, do not redefine). Still exercise UI changes
-in the browser.
+feature area; shared helpers in `helpers.ts`: import them, do not redefine), except while the suite is
+paused (see [E2E](#e2e)). Still exercise UI changes in the browser.
 
 The `require-test-first` sensor pairs a source file with a unit test whose name holds the file's
 name (`tick.ts` pairs with `engine-tick.test.ts` or `tick.test.ts`). UI and data folders are exempt,
