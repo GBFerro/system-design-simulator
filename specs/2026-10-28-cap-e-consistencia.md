@@ -55,16 +55,18 @@ interface TechReplicaSet {
 
 Resolução por tecnologia, sem código específico de falha no tick:
 
-| Store              | `replicas`           | `readQuorum`                     | `writeQuorum`            | `eventualReads`                |
-| ------------------ | -------------------- | -------------------------------- | ------------------------ | ------------------------------ |
-| Cassandra/Scylla   | `min(RF, instances)` | `quorumOf(consistencyLevel, RF)` | idem                     | `consistencyLevel === "one"`   |
-| DynamoDB           | 3                    | `strong ? 2 : 1`                 | 2                        | `readConsistency !== "strong"` |
-| MongoDB            | membros por shard    | 1 (primário)                     | `majority ? ⌈m/2⌉+1 : 1` | `secondaryPreferred`           |
-| SQL `sql-db`       | `instances`          | 1 (primário)                     | 1 (primário)             | `false`                        |
-| SQL `read-replica` | `instances`          | 1                                | 1                        | `true`                         |
-| Redis              | `instances`          | 1                                | 1 (primário)             | `true`                         |
-| OpenSearch         | `replicas` do schema | 1                                | 1                        | `true`                         |
-| S3                 | —                    | 1                                | 1                        | `false`                        |
+| Store              | `replicas`                     | `readQuorum`                     | `writeQuorum`            | `eventualReads`                |
+| ------------------ | ------------------------------ | -------------------------------- | ------------------------ | ------------------------------ |
+| Cassandra/Scylla   | `min(RF, instances)`           | `quorumOf(consistencyLevel, RF)` | idem                     | `consistencyLevel === "one"`   |
+| DynamoDB           | 3                              | `strong ? 2 : 1`                 | 2                        | `readConsistency !== "strong"` |
+| MongoDB            | `m` (membros por shard)        | 1 (primário)                     | `majority ? ⌊m/2⌋+1 : 1` | `secondaryPreferred`           |
+| SQL `sql-db`       | `instances`                    | 1 (primário)                     | 1 (primário)             | `false`                        |
+| SQL `read-replica` | `instances`                    | 1                                | 1                        | `true`                         |
+| Redis              | `instances`                    | 1                                | 1 (primário)             | `true`                         |
+| OpenSearch         | `min(instances, 1 + replicas)` | 1                                | 1                        | `true`                         |
+| S3                 | 3                              | 1                                | 1                        | `false`                        |
+
+No MongoDB, `m` conta o primário e os secundários de um shard, e `⌊m/2⌋+1` é a maioria deles; quando os shards não se dividem por igual, `m` é `instances / shards` arredondado para o inteiro mais próximo. No OpenSearch o conjunto são as cópias de um shard (o primário mais `replicas`), limitado pelas instâncias. O S3 Standard guarda cada objeto em no mínimo três zonas de disponibilidade, daí as 3 cópias.
 
 `lostReplicas` é um `ModifierKind` novo, com valor = réplicas perdidas. A falha **"Replica loss"** (categoria `data`, alvo `node`) o constrói; `effectsAt` dobra pelo máximo, e `faultView`/`analyze`/tick leem o valor. Nada no tick conhece o id da falha: ele só sabe quantas réplicas sobraram. O `sql-db` primário continua com `db-primary-failure` (que já modela failover) e não é alvo de `replica-loss`; o nó `read-replica` participa com `readQuorum = 1` e `eventualReads = true`.
 
@@ -130,4 +132,4 @@ Resolução por tecnologia, sem código específico de falha no tick:
 - **Score:** o rebalanceamento de Availability fica para spec própria; esta entrega mede e expõe a leitura stale.
 - **Cache:** Redis com réplica atrasada conta stale; Memcached sem replicação conta **miss**, não stale.
 - **Serviços gerenciados multi-AZ:** a perda explícita de réplicas vale mesmo para DynamoDB/S3; a falha é explícita, não uma AZ.
-- **Aberto para o slice 2:** confirmar a mesma regra de ordenação (cópias antes do primário) para o MongoDB e os demais stores.
+- **Ordem da perda (fechada no slice 2):** a mesma regra de ordenação (cópias antes do primário) vale para todos os stores, o MongoDB incluído.

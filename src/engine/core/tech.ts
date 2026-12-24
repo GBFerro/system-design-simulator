@@ -127,6 +127,18 @@ export function replicationLagOf(node: Pick<SimNode, "params">): number | undefi
   return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
+/**
+ * The profile a node runs the technology path with, undefined for the generic
+ * station: classes or a throttle always do, a replica set alone (Redis, a read
+ * replica) only once a copy is lost — until then the node's numbers are those
+ * of the generic station.
+ */
+export function techPathOf(node: Pick<SimNode, "tech" | "lostReplicas">): TechProfile | undefined {
+  const tech = node.tech;
+  if (tech?.classes || tech?.throttle) return tech;
+  return tech?.replicaSet && (node.lostReplicas ?? 0) > 0 ? tech : undefined;
+}
+
 /* ---------- admission: quotas and the hot partition ---------- */
 
 export interface Admitted extends ClassDemand {

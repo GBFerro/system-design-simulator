@@ -1432,6 +1432,90 @@ describe("replica loss (CAP under a lost replica)", () => {
     expect(nodeTargets(getFaultType("replica-loss")!, memcached)).toEqual([]);
   });
 
+  it("the live tick marks stale reads on a store with only a replica set (Redis, SQL read replica)", () => {
+    // Neither profile has classes or a throttle, so the replica set alone must
+    // send the tick down the technology path, as it does `analyze()`.
+    for (const [label, params, componentId] of [
+      ["redis", { technology: "redis", instances: 2 }, "cache"],
+      [
+        "read-replica",
+        { technology: "postgres", instances: 2, replicationLagMs: 100 },
+        "read-replica",
+      ],
+    ] as const) {
+      const engine = new FlowEngine({ tickSamples: 100 });
+      engine.load(techStore(componentId, params, { kind: "reads" }));
+      engine.setTraffic({ kind: "constant", rps: RPS });
+      engine.inject(replicaLoss(1));
+      const during = run(engine, 2.5); // 50 ticks
+      expect(during, label).toHaveLength(50);
+      expect(during.at(-1)!.nodes.store.staleReadShare, label).toBeCloseTo(1 / 2, 9);
+      expect(
+        mean(during, (s) => s.nodes.store.staleReadRps ?? 0),
+        label,
+      ).toBeGreaterThan(0);
+    }
+  });
+
+  it("with no replica lost, a store with only a replica set reports exactly what it did without one", () => {
+    // Redis and a read replica have no classes or throttle: until a copy is
+    // lost they keep the generic station's numbers (p50 = ln 2 × service time,
+    // not the union bound of the technology path).
+    for (const [componentId, params] of [
+      ["cache", { technology: "redis", instances: 2 }],
+      ["read-replica", { technology: "postgres", instances: 2, replicationLagMs: 100 }],
+    ] as const) {
+      // 1,500 rps on 2 × 20,000 (idle) and on 2 × 500 (saturated).
+      for (const capacityPerInstance of [20_000, 500]) {
+        const label = `${componentId} at ${capacityPerInstance}`;
+        const graph = techStore(componentId, { ...params, capacityPerInstance }, { kind: "reads" });
+        const without = structuredClone(graph);
+        const store = without.nodes.find((n) => n.id === "store")!;
+        expect(store.tech?.replicaSet, label).toBeDefined();
+        delete store.tech!.replicaSet;
+        // With no technology at all the node is certainly on the generic
+        // station, so its latencies are the reference.
+        const generic = structuredClone(graph);
+        delete generic.nodes.find((n) => n.id === "store")!.tech;
+
+        const steady = analyze(graph, RPS);
+        expect(steady, label).toStrictEqual(analyze(without, RPS));
+        expect(steadyNode(steady, "store").utilization > 1, label).toBe(
+          capacityPerInstance === 500,
+        );
+        const hop = (s: SteadyState) => {
+          const n = steadyNode(s, "store");
+          return [n.p50Ms, n.p95Ms, n.p99Ms, n.meanLatencyMs, n.queueWaitMs];
+        };
+        expect(hop(steady), label).toStrictEqual(hop(analyze(generic, RPS)));
+
+        const live = (g: SimGraph) => {
+          const engine = new FlowEngine({ tickSamples: 100 });
+          engine.load(g);
+          engine.setTraffic({ kind: "constant", rps: RPS });
+          return run(engine, 2.5); // 50 ticks
+        };
+        const ticks = live(graph);
+        expect(ticks, label).toStrictEqual(live(without));
+        const hops = (snaps: TickSnapshot[]) =>
+          snaps.map(({ nodes: { store: n } }) => [n.p50, n.p95, n.p99]);
+        expect(hops(ticks), label).toStrictEqual(hops(live(generic)));
+      }
+    }
+  });
+
+  it("a lost-replica effect on a store without a replica set changes nothing", () => {
+    // A fault stays active when the technology is swapped under it (Redis to
+    // Memcached): with no copies to lose, the node keeps the generic path.
+    const g = techStore("cache", { technology: "memcached", instances: 2 }, { kind: "reads" });
+    const effects = effectsAt(
+      [{ kind: "lostReplicas", targetIds: ["store"], value: 1, startT: 0 }],
+      0,
+    );
+    expect(effects).not.toBeNull();
+    expect(analyze(g, RPS, undefined, effects)).toStrictEqual(analyze(g, RPS));
+  });
+
   it("never targets the SQL primary once it carries a replica set (db-primary-failure owns it)", () => {
     // Slice 2 gives both SQL types a replica set; the primary stays out of
     // `replica-loss` (its failover is `db-primary-failure`), while the read

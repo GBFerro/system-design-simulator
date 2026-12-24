@@ -126,6 +126,14 @@ describe("AWS API Gateway burst in the tick (TEC-38)", () => {
     }
   });
 
+  it("a hot swap that keeps the technology keeps the emptied bucket", () => {
+    const sim = new TickSimulator(gateway(), { seed: 11, tickSamples: 50 });
+    for (let i = 0; i < 40; i++) sim.step(15_000); // 2 s: the bucket is empty
+    sim.setGraph(gateway());
+    const after = sim.step(15_000);
+    expect(after.nodes.gw.drops).toBeCloseTo(after.nodes.gw.rpsIn - 10_000, 6);
+  });
+
   it("below 10,000 req/s nothing fails, even on ticks whose Poisson arrivals pass the rate", () => {
     const sim = new TickSimulator(gateway(), { seed: 11, tickSamples: 50 });
     const snaps = Array.from({ length: 200 }, () => sim.step(9_800));

@@ -49,6 +49,7 @@ import {
   kafkaLimit,
   replicationLagOf,
   techMeanMs,
+  techPathOf,
   techPercentileMs,
   techSteadyFlow,
   type ConsumerLimit,
@@ -276,11 +277,12 @@ export function analyzeWithModel(
         continue;
       }
       let flow: NodeFlow;
-      if (node.tech?.classes || node.tech?.throttle || node.tech?.replicaSet) {
-        // A technology's classes, quota or hot partition (A.2). A store with
-        // only a replica set (Redis, a read replica) still needs the CAP math.
+      const profile = techPathOf(node);
+      if (profile) {
+        // A technology's classes, quota or hot partition (A.2), or a replica
+        // set that lost a copy.
         const t = techSteadyFlow({
-          profile: node.tech,
+          profile,
           core: node,
           offered,
           writeShare: ws,
