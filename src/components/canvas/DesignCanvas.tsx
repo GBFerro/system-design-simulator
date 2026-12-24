@@ -6,22 +6,29 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
   ReactFlow,
+  ControlButton,
   Controls,
   MiniMap,
-  Background,
-  BackgroundVariant,
+  Panel,
+  useNodesInitialized,
   useReactFlow,
+  useStoreApi,
   type Node,
 } from "@xyflow/react";
+import { useAppStore } from "@/store/appStore";
 import "@xyflow/react/dist/style.css";
 import { nodeTypes } from "./nodes/nodeTypes";
 import { ChaosTimeline } from "./ChaosTimeline";
+import { TRACE_CARD_ID, TRACE_MIN_WIDTH, TraceCard } from "./TraceCard";
+import { useMinWidth } from "@/hooks/useBreakpoint";
 import { edgeTypes } from "./edges/edgeTypes";
-import { isValidHandlePair } from "@/domain/graph/returns";
+import { isReturnEdge, isValidHandlePair } from "@/domain/graph/returns";
+import { markEdgeConnected, prefersReducedMotion } from "@/store/motionStore";
 import { useCanvasStore, useIsActiveTabReadOnly } from "@/store/canvasStore";
 import { useAdvisorStore } from "@/store/advisorStore";
 import { isGhostId, withoutGhostChanges, withPreview } from "./previewGraph";
@@ -29,13 +36,15 @@ import { toEdgeChanges, toNodeChanges, withInstances } from "./instanceGraph";
 import { useExpandedNodesStore } from "@/store/expandedNodesStore";
 import { getLatestSnapshot, useRuntimeStore } from "@/store/runtimeStore";
 import { usePenStore } from "@/store/penStore";
-import { useAppStore } from "@/store/appStore";
+import { minimapFill } from "@/lib/minimapColor";
+import { framedViewportNow } from "@/lib/framing";
 import { visibleCanvasCenter } from "@/lib/placement";
 import {
   BookOpen,
   GraduationCap,
   Layers,
   Lock,
+  Maximize,
   MousePointer2,
   Sparkles,
   HelpCircle,
@@ -50,9 +59,14 @@ const emptyContainer = {
 };
 const emptyItem = {
   hidden: { opacity: 0, y: 12 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.45, ease: [0.16, 1, 0.3, 1] as const } },
+  show: {
+    opacity: 1,
+    y: 0,
+    transition: { duration: 0.45, ease: [0.16, 1, 0.3, 1] as const },
+  },
 };
 import { CanvasTabBar } from "./CanvasTabBar";
+import { IsoBackground } from "./IsoBackground";
 import { PenOverlay } from "./PenOverlay";
 import { FlowParticles } from "./FlowParticles";
 import { NodeInsightCard } from "./NodeInsightCard";
@@ -63,6 +77,27 @@ import { useCanvasShortcuts } from "./useCanvasShortcuts";
 
 const LONG_PRESS_MS = 500;
 const LONG_PRESS_SLOP = 10;
+
+/** The part of the canvas the stage's floating cards leave (AppShell sets the variables; with no cards they are 0). */
+const FREE_AREA: CSSProperties = {
+  top: "var(--stage-inset-top, 0px)",
+  left: "var(--stage-inset-left, 0px)",
+  right: "var(--stage-inset-right, 0px)",
+};
+/** The same, below the tab bar that floats at its top (the read-only hint and the pen toolbar sit there). */
+const BELOW_TABS_TOP = "calc(var(--stage-inset-top, 0px) + var(--stage-tabs, 0px))";
+
+/**
+ * Every fit of the viewport (the first one, the controls' button, a tab change) frames the design in
+ * the part the open cards leave (`lib/framing.ts`), down to this zoom: the widest reference needs
+ * about 0.4 at 1440 px, under the 0.5 a user can zoom out to by hand.
+ */
+const FIT_MIN_ZOOM = 0.2;
+/** The first fit and the controls' button never zoom in past 1; a tab's fit may, as the canvas always did. */
+const FIT_MAX_ZOOM = 1;
+const TAB_FIT_MAX_ZOOM = 2;
+/** Frames a tab change gives the new tab's nodes to be measured before it fits them anyway. */
+const MEASURE_FRAMES = 60;
 
 /** Which canvas element (node, edge or empty pane) an event landed on. */
 function contextTargetOf(el: EventTarget | null): ContextTarget | null {
@@ -95,7 +130,8 @@ export function DesignCanvas({
   onShowGuide,
 }: DesignCanvasProps = {}) {
   const reactFlowWrapper = useRef<HTMLDivElement>(null);
-  const { screenToFlowPosition, fitView } = useReactFlow();
+  const { screenToFlowPosition, setViewport, getNodes, getNodesBounds } = useReactFlow();
+  const store = useStoreApi();
 
   const nodes = useCanvasStore((s) => s.nodes);
   const edges = useCanvasStore((s) => s.edges);
@@ -123,30 +159,78 @@ export function DesignCanvas({
     },
     [onEdgesChange, previewDiff],
   );
-  const onConnect = useCanvasStore((s) => s.onConnect);
+  const connectEdges = useCanvasStore((s) => s.onConnect);
+  // A connection the user draws: the new request edge draws itself (motionStore). Loads, references
+  // and quick fixes never come through here.
+  const onConnect = useCallback<typeof connectEdges>(
+    (connection) => {
+      const before = new Set(useCanvasStore.getState().edges.map((e) => e.id));
+      connectEdges(connection);
+      if (prefersReducedMotion()) return;
+      const added = useCanvasStore
+        .getState()
+        .edges.find((e) => !before.has(e.id) && !isReturnEdge(e));
+      if (added) markEdgeConnected(added.id);
+    },
+    [connectEdges],
+  );
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
   const activeTabId = useCanvasStore((s) => s.activeTabId);
   const isReadOnly = useIsActiveTabReadOnly();
+  const minimapVisible = useAppStore((s) => s.minimapVisible);
+  const toggleMinimap = useAppStore((s) => s.toggleMinimap);
+  const traceCardOpen = useAppStore((s) => s.traceCardOpen);
+  const toggleTraceCard = useAppStore((s) => s.toggleTraceCard);
+  const traceAllowed = useMinWidth(TRACE_MIN_WIDTH);
   const penMode = usePenStore((s) => s.mode);
-  const isDark = useAppStore((s) => s.theme) === "dark";
-  const dotColor = isDark ? "rgba(155,172,205,0.24)" : "rgba(70,85,115,0.20)";
-  const lineColor = isDark ? "rgba(150,165,195,0.05)" : "rgba(70,85,115,0.05)";
-  const minimapMask = isDark ? "rgba(9,11,14,0.7)" : "rgba(228,232,240,0.6)";
   const penActive = penMode !== "off";
+
+  // Frame the nodes in the part of the canvas the open floating cards leave (see `lib/framing.ts`).
+  // The cards are read when it runs: opening or closing one never moves the view by itself.
+  const frame = useCallback(
+    (maxZoom: number, duration?: number) => {
+      const shown = getNodes();
+      if (shown.length === 0) return;
+      const view = framedViewportNow(getNodesBounds(shown), {
+        minZoom: FIT_MIN_ZOOM,
+        maxZoom,
+      });
+      if (view) void setViewport(view, duration ? { duration } : undefined);
+    },
+    [getNodes, getNodesBounds, setViewport],
+  );
+
+  // The first fit: once, when the first nodes are on screen and measured (a persisted design at
+  // load, or the first node added to an empty canvas).
+  const nodesInitialized = useNodesInitialized();
+  const firstFitDone = useRef(false);
+  useEffect(() => {
+    if (!nodesInitialized || firstFitDone.current) return;
+    firstFitDone.current = true;
+    frame(FIT_MAX_ZOOM);
+  }, [nodesInitialized, frame]);
 
   // Re-fit the viewport whenever the user switches canvas tabs
   const initialTabRef = useRef(true);
   useEffect(() => {
     if (initialTabRef.current) {
       initialTabRef.current = false;
-      return; // initial mount already handled by the `fitView` prop
+      return; // the first fit above handles the initial mount
     }
-    // Wait one frame so the new tab's nodes are mounted before fitting
-    const raf = requestAnimationFrame(() => {
-      fitView({ padding: 0.2, duration: 300 });
-    });
+    // Wait until the new tab's nodes are mounted and measured, or the frame misses their size
+    let raf = 0;
+    let frames = 0;
+    const wait = () => {
+      if (getNodes().length === 0) return; // an empty tab: nothing to frame (and the first node's fit is the first fit's)
+      if (store.getState().nodesInitialized || ++frames > MEASURE_FRAMES) {
+        frame(TAB_FIT_MAX_ZOOM, 300);
+      } else {
+        raf = requestAnimationFrame(wait);
+      }
+    };
+    raf = requestAnimationFrame(wait);
     return () => cancelAnimationFrame(raf);
-  }, [activeTabId, fitView]);
+  }, [activeTabId, frame, getNodes, store]);
 
   // Listen for text node edits and persist them to the store
   useEffect(() => {
@@ -205,9 +289,11 @@ export function DesignCanvas({
 
   useCanvasShortcuts({ getPasteCenter, openMenuForSelection });
 
-  const longPress = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(
-    null,
-  );
+  const longPress = useRef<{
+    timer: ReturnType<typeof setTimeout>;
+    x: number;
+    y: number;
+  } | null>(null);
   const cancelLongPress = useCallback(() => {
     if (longPress.current) clearTimeout(longPress.current.timer);
     longPress.current = null;
@@ -219,7 +305,11 @@ export function DesignCanvas({
       const target = contextTargetOf(e.target);
       if (!target) return;
       const { clientX: x, clientY: y } = e;
-      longPress.current = { x, y, timer: setTimeout(() => openMenu(target, x, y), LONG_PRESS_MS) };
+      longPress.current = {
+        x,
+        y,
+        timer: setTimeout(() => openMenu(target, x, y), LONG_PRESS_MS),
+      };
     },
     [cancelLongPress, openMenu],
   );
@@ -244,15 +334,9 @@ export function DesignCanvas({
   const miniMapNodeColor = useMemo(
     () =>
       // `statusSignature` changes the function identity so the minimap repaints.
-      statusSignature === ""
-        ? () => "#52525b"
-        : (node: Node) => {
-            const status = getLatestSnapshot()?.nodes[node.id]?.status;
-            if (status === "critical" || status === "down") return "#ef4444";
-            if (status === "warn") return "#f59e0b";
-            if (status === "ok") return "#10b981";
-            return "#52525b";
-          },
+      (node: Node) =>
+        minimapFill(node.id, getLatestSnapshot()?.nodes),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the signature is the repaint trigger
     [statusSignature],
   );
 
@@ -283,7 +367,6 @@ export function DesignCanvas({
           multiSelectionKeyCode={["Shift", "Meta", "Control"]}
           selectionOnDrag={!penActive}
           panOnScroll={!penActive}
-          fitViewOptions={{ maxZoom: 1, padding: 0.2 }}
           onNodeContextMenu={(e, node) => {
             e.preventDefault();
             openMenu({ kind: "node", id: node.id }, e.clientX, e.clientY);
@@ -303,7 +386,6 @@ export function DesignCanvas({
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
           defaultEdgeOptions={{ type: "animated" }}
-          fitView
           proOptions={{ hideAttribution: true }}
           panOnDrag={penActive ? false : [1]}
           zoomOnScroll={!penActive}
@@ -316,35 +398,58 @@ export function DesignCanvas({
           snapToGrid
           snapGrid={[16, 16]}
         >
-          {/* Two-tier grid (fine dots + faint coarse lines), both edge-masked. */}
-          <Background
-            id="grid-lines"
-            variant={BackgroundVariant.Lines}
-            gap={120}
-            lineWidth={1}
-            color={lineColor}
-            className="!bg-transparent"
-          />
-          <Background
-            id="grid-dots"
-            variant={BackgroundVariant.Dots}
-            gap={20}
-            size={1}
-            color={dotColor}
-            className="!bg-transparent"
-          />
+          {/* Isometric lines at 30° and 150°, 26 px, edge-masked: decorative; nodes snap to 16 px. */}
+          <IsoBackground />
           <Controls
             className="!rounded-md !border !border-zinc-800 !bg-zinc-900 !shadow-sm [&>button]:!border-zinc-800 [&>button]:!bg-zinc-900 [&>button]:!text-zinc-400 [&>button:hover]:!bg-zinc-800 [&>button:hover]:!text-zinc-200"
             position="bottom-left"
-          />
-          <MiniMap
-            className="!hidden !rounded-md !border !border-zinc-800 !bg-zinc-900 md:!block"
-            maskColor={minimapMask}
-            nodeColor={miniMapNodeColor}
-            position="bottom-right"
-            // Lifted above the corner Support FAB so the two don't overlap
-            style={{ width: 140, height: 90, bottom: 72 }}
-          />
+            // The button is ours: React Flow's would fit on the whole canvas, under the cards
+            showFitView={false}
+          >
+            <ControlButton
+              onClick={() => frame(FIT_MAX_ZOOM, 300)}
+              title="Fit View"
+              aria-label="Fit View"
+            >
+              <Maximize />
+            </ControlButton>
+          </Controls>
+          {/* Next to the zoom controls (bottom-left): the timeline starts to its right. */}
+          <Panel position="bottom-left" className="!ml-[52px] hidden md:block">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={toggleMinimap}
+                data-testid="minimap-toggle"
+                className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-400 shadow-sm hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                {minimapVisible ? "Hide minimap" : "Show minimap"}
+              </button>
+              {/* Not rendered below 768 px, like the card it opens */}
+              {traceAllowed && (
+                <button
+                  type="button"
+                  onClick={toggleTraceCard}
+                  aria-expanded={traceCardOpen}
+                  aria-controls={TRACE_CARD_ID}
+                  data-testid="trace-toggle"
+                  className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-400 shadow-sm hover:bg-zinc-800 hover:text-zinc-200"
+                >
+                  {traceCardOpen ? "Hide trace" : "Show trace"}
+                </button>
+              )}
+            </div>
+          </Panel>
+          {minimapVisible && (
+            <MiniMap
+              className="!hidden !rounded-md !border !border-zinc-800 !bg-zinc-900 md:!block"
+              maskColor="var(--minimap-mask)"
+              nodeColor={miniMapNodeColor}
+              position="bottom-left"
+              // Stacked above the zoom controls, so it clears the timeline (to the right of the toggle).
+              style={{ width: 140, height: 90, bottom: 150 }}
+            />
+          )}
           <FlowParticles />
           <NodeInsightCard />
         </ReactFlow>
@@ -352,20 +457,33 @@ export function DesignCanvas({
         <PenOverlay />
         <PenToolbar />
         <ChaosTimeline />
+        <TraceCard />
         {menu && <CanvasContextMenu menu={menu} onClose={closeMenu} />}
 
-        {/* Read-only hint for reference tabs */}
+        {/* Read-only hint for reference tabs: centered at the top of what the cards leave */}
         {isReadOnly && (
-          <div className="pointer-events-none absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-cyan-500/30 bg-zinc-900/90 px-3 py-1 text-[11px] font-medium text-cyan-400 shadow-sm backdrop-blur">
-            <Lock className="h-3 w-3" />
-            Read-only reference
+          <div
+            className="pointer-events-none absolute z-20 flex justify-center"
+            style={{ ...FREE_AREA, top: BELOW_TABS_TOP, paddingTop: 12 }}
+          >
+            <div
+              data-testid="readonly-hint"
+              className="flex items-center gap-1.5 rounded-full border border-cyan-500/30 bg-zinc-900/90 px-3 py-1 text-[11px] font-medium text-cyan-400 shadow-sm backdrop-blur"
+            >
+              <Lock className="h-3 w-3" />
+              Read-only reference
+            </div>
           </div>
         )}
       </div>
 
       {/* Welcome / empty state */}
       {isEmpty && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-4 pb-4 md:pb-0">
+        <div
+          data-testid="empty-state"
+          className="pointer-events-none absolute bottom-0 flex items-center justify-center px-4 pb-4 md:pb-0"
+          style={{ ...FREE_AREA, bottom: "var(--stage-inset-bottom, 0px)" }}
+        >
           <motion.div
             variants={emptyContainer}
             initial="hidden"
@@ -374,7 +492,7 @@ export function DesignCanvas({
           >
             <motion.div
               variants={emptyItem}
-              className="relative flex h-14 w-14 items-center justify-center rounded-2xl border border-cyan-500/20 bg-gradient-to-br from-cyan-500/10 to-transparent shadow-[0_0_40px_-10px_rgba(6,182,212,0.4)]"
+              className="relative flex h-14 w-14 items-center justify-center rounded-2xl border border-cyan-500/20 bg-gradient-to-br from-cyan-500/10 to-transparent [box-shadow:0_0_40px_-10px_var(--sf-accent)]"
             >
               <Layers className="h-6 w-6 text-cyan-400" />
             </motion.div>
@@ -477,7 +595,7 @@ function QuickStartCard({
       onClick={onClick}
       className={`group flex flex-col items-start gap-1.5 rounded-lg border bg-zinc-900/60 p-3 text-left transition-all hover:-translate-y-0.5 hover:bg-zinc-900 ${
         accent
-          ? "border-cyan-500/30 hover:border-cyan-400/60 hover:shadow-[0_0_24px_-8px_rgba(6,182,212,0.5)]"
+          ? "border-cyan-500/30 hover:border-cyan-400/60 hover:[box-shadow:0_0_24px_-8px_var(--sf-accent)]"
           : "border-zinc-800 hover:border-zinc-700"
       }`}
     >

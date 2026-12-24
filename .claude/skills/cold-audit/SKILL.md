@@ -13,6 +13,11 @@ false and the code the tests do not protect.
 - Inputs: PR number, base branch, head SHA (full 40 characters), spec path if any.
 - `gh pr view <n> --json body,headRefOid,baseRefName` and confirm the head SHA matches what you
   were given. If it does not, audit the current head and say so.
+- `gh pr checks <n>` on the head, read as `scripts/pr-ready.sh` reads it. Exit 0 (all passed):
+  go on. Exit 8 (pending): stop without auditing and return only this line, which is not a
+  verdict comment: `CI pending on <head sha>: no verdict`. Any other exit (a failed or cancelled
+  check, or none reported): the verdict is `FAIL`, with that as the finding, without the rest of
+  the audit. Name the run id in the verdict.
 - Record `git status --short` of the main checkout. It must be identical at the end.
 
 ## 1. Light path: rebase without patch change
@@ -38,7 +43,15 @@ Cite `file:line`. A claim with no code is a **false claim**; a claim with code b
 ## 4. Mutate
 
 - Create a detached worktree outside the repo:
-  `git worktree add --detach <temp-dir-outside-the-repo> <head-sha>`.
+  `git worktree add --detach <temp-dir-outside-the-repo> <head-sha>`. Install its dependencies
+  with `npm ci` there; never junction or symlink the main checkout's `node_modules` into it. On
+  Windows `git worktree remove --force` follows an `mklink /J` junction and empties the main
+  checkout's `node_modules` (#54), and Turbopack rejects the junction anyway.
+- Sweep before you sample. On the first round, list from the hunks of `git diff -U0
+  <base>...<head> -- src/` every changed condition (`if`, `&&`, `||`, `??`, a ternary, an early
+  `return`), constant and call, and every caller of a function the PR adds or rewrites. Mutate
+  each item on that list, then add whatever else you suspect. One round that finds every gap is
+  cheaper than one round per gap (#51 took four).
 - For each changed behavior, make one small mutation that should break it (flip a condition,
   drop a branch, change a constant, return early), run the relevant tests there, then revert it.
 - **A mutation that leaves every test green is a finding**, unless the PR body already declares

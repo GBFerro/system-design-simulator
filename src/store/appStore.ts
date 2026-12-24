@@ -39,7 +39,19 @@ interface AppState {
   /** Display currency of the cost estimates (Spec 10, CST-04). */
   currency: Currency;
   toast: ToastData | null;
+  /** Whether the canvas minimap is rendered. Session-only: not persisted (slice 3, criterion 27). */
+  minimapVisible: boolean;
+  /** Whether the canvas's trace card is open (redesign phase 2, slice 2). Session-only: not persisted. */
+  traceCardOpen: boolean;
+  /**
+   * What the live region says last (slice 4, criterion 29: "Added App Server"). `n` makes a repeat
+   * of the same text a new announcement. Session-only: not persisted.
+   */
+  announcement: { text: string; n: number } | null;
 
+  announce: (text: string) => void;
+  toggleMinimap: () => void;
+  toggleTraceCard: () => void;
   setSelectedProblem: (id: string) => void;
   setTheme: (theme: Theme) => void;
   toggleTheme: () => void;
@@ -76,14 +88,21 @@ export const useAppStore = create<AppState>()(
   persist(
     (set) => ({
       selectedProblemId: "url-shortener",
-      theme: "dark",
+      // Light is the default for a visitor with nothing stored; a stored theme wins on rehydrate.
+      theme: "light",
       leftSidebarOpen: true,
       rightPanelOpen: true,
       activeRightTab: "properties",
       step: "problem",
       currency: "USD",
       toast: null,
+      minimapVisible: false,
+      traceCardOpen: false,
+      announcement: null,
 
+      announce: (text) => set((s) => ({ announcement: { text, n: (s.announcement?.n ?? 0) + 1 } })),
+      toggleMinimap: () => set((s) => ({ minimapVisible: !s.minimapVisible })),
+      toggleTraceCard: () => set((s) => ({ traceCardOpen: !s.traceCardOpen })),
       setSelectedProblem: (id) => set({ selectedProblemId: id }),
       setTheme: (theme) => {
         applyThemeClass(theme);

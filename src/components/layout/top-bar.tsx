@@ -33,7 +33,7 @@ import { useCustomProblemsStore } from "@/store/customProblemsStore";
 import { useReactFlow } from "@xyflow/react";
 import { createTextNode } from "@/lib/nodeFactory";
 import { isTypingTarget } from "@/components/canvas/canvasEvents";
-import { visibleCanvasCenter } from "@/lib/placement";
+import { placeAtVisibleCenter } from "@/lib/placement";
 import { loadReferenceIntoTab } from "@/lib/loadReference";
 import { exportAsPng, exportAsSvg, exportAsJSON } from "@/lib/exportCanvas";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
@@ -103,7 +103,7 @@ export function TopBar({
     customProblems.find((p) => p.id === selectedProblemId);
 
   const addTextNote = useCallback(() => {
-    placeNode(createTextNode({ x: 0, y: 0 }), visibleCanvasCenter(screenToFlowPosition));
+    placeAtVisibleCenter(placeNode, createTextNode({ x: 0, y: 0 }), screenToFlowPosition);
   }, [screenToFlowPosition, placeNode]);
 
   const handleExportPng = useCallback(async () => {
@@ -165,7 +165,9 @@ export function TopBar({
     <>
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900 px-2 md:gap-3 md:px-3">
         {/* Left section */}
-        <div data-testid="topbar-left" className="flex min-w-0 items-center gap-2 lg:gap-3">
+        {/* gap-2 from lg up: on the floating card (16 px in from each edge) the problem selector
+            needs the room (smoke spec, 80 px from 768 to 1920). */}
+        <div data-testid="topbar-left" className="flex min-w-0 items-center gap-2">
           {showPaletteToggle && (
             <button
               onClick={onToggleLeft}
@@ -186,7 +188,7 @@ export function TopBar({
               height={20}
               className="h-5 w-5"
             />
-            <span className="hidden font-display text-[15px] font-bold tracking-[-0.02em] text-zinc-50 sm:inline">
+            <span className="hidden font-display text-sm font-bold tracking-[-0.02em] text-zinc-50 lg:inline">
               SystemForge
             </span>
           </div>

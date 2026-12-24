@@ -11,8 +11,7 @@ import {
 } from "@xyflow/react";
 import { TriangleAlert } from "lucide-react";
 import { useEdgeRuntime } from "@/store/runtimeStore";
-import { EDGE_STATUS_COLOR, edgeStrokeWidth } from "@/lib/particles";
-import { useAppStore } from "@/store/appStore";
+import { EDGE_HIGHLIGHT_COLOR, EDGE_STATUS_COLOR, edgeStrokeWidth } from "@/lib/particles";
 import { useCanvasStore, type CustomEdgeData } from "@/store/canvasStore";
 import { PARAM, routingFor } from "@/domain/components/registry";
 import type { Params } from "@/domain/components/types";
@@ -21,13 +20,26 @@ import { isReturnEdge, requestsWithAsync, responseToOf } from "@/domain/graph/re
 import { planFor, type PlanEdge } from "@/domain/graph/callPlan";
 import { useFlowHighlight, type FlowDirection } from "@/store/flowHighlightStore";
 import { usePrefersReducedMotion } from "@/hooks/useBreakpoint";
+import { clearEdgeConnected, useEdgeDrawing } from "@/store/motionStore";
 
 const protocolBadge: Record<string, { text: string; color: string } | null> = {
   http: null,
-  grpc: { text: "gRPC", color: "bg-purple-500/20 text-purple-400 border-purple-500/30" },
-  websocket: { text: "WS", color: "bg-green-500/20 text-green-400 border-green-500/30" },
-  pubsub: { text: "pub/sub", color: "bg-amber-500/20 text-amber-400 border-amber-500/30" },
-  tcp: { text: "TCP", color: "bg-zinc-500/20 text-zinc-400 border-zinc-500/30" },
+  grpc: {
+    text: "gRPC",
+    color: "bg-purple-500/20 text-purple-400 border-purple-500/30",
+  },
+  websocket: {
+    text: "WS",
+    color: "bg-green-500/20 text-green-400 border-green-500/30",
+  },
+  pubsub: {
+    text: "pub/sub",
+    color: "bg-amber-500/20 text-amber-400 border-amber-500/30",
+  },
+  tcp: {
+    text: "TCP",
+    color: "bg-zinc-500/20 text-zinc-400 border-zinc-500/30",
+  },
   custom: null,
 };
 
@@ -58,7 +70,11 @@ function planBadges(nodes: readonly Node[], edges: readonly Edge[]): Map<string,
   const data = new Map<string, { componentId: string; label: string; params?: Params }>();
   for (const n of nodes) {
     if (n.type === "text") continue;
-    const d = n.data as { componentId?: string; label?: string; params?: Params };
+    const d = n.data as {
+      componentId?: string;
+      label?: string;
+      params?: Params;
+    };
     data.set(n.id, {
       componentId: d.componentId ?? "custom",
       label: d.label ?? n.id,
@@ -73,7 +89,12 @@ function planBadges(nodes: readonly Node[], edges: readonly Edge[]): Map<string,
     const rule = edgeRuleOf({ nodes, edges }, e);
     conditions.set(e.id, edgeCallsBadge(rule, labelOf));
     const list = out.get(e.source) ?? out.set(e.source, []).get(e.source)!;
-    list.push({ id: e.id, target: e.target, async: isAsyncEdge(e), calls: rule.calls });
+    list.push({
+      id: e.id,
+      target: e.target,
+      async: isAsyncEdge(e),
+      calls: rule.calls,
+    });
   }
   const byEdge = new Map<string, PlanBadge>();
   for (const [source, outs] of out) {
@@ -114,7 +135,10 @@ function planBadges(nodes: readonly Node[], edges: readonly Edge[]): Map<string,
   return byEdge;
 }
 
-const HIGHLIGHT_COLOR = "#22d3ee";
+/** The Flow tab's highlight: the request color of the theme (pinned in particles.test.ts). */
+const HIGHLIGHT_COLOR = EDGE_HIGHLIGHT_COLOR;
+/** An edge with no load: ink at low opacity (a theme-specific canvas color of globals.css). */
+const IDLE_STROKE = "var(--edge-idle)";
 
 /** Arrowhead of a call (at the callee) or of its response (at the caller), the color of the line. */
 function ArrowMarker({ id, color }: { id: string; color: string }) {
@@ -130,7 +154,7 @@ function ArrowMarker({ id, color }: { id: string; color: string }) {
         orient="auto"
         markerUnits="userSpaceOnUse"
       >
-        <path d="M1,1 L9,5 L1,9 z" fill={color} />
+        <path d="M1,1 L9,5 L1,9 z" style={{ fill: color }} />
       </marker>
     </defs>
   );
@@ -169,13 +193,13 @@ function FlowHighlightPath({
           markerHeight="4"
           orient="auto-start-reverse"
         >
-          <path d="M0,0 L10,5 L0,10 z" fill={HIGHLIGHT_COLOR} />
+          <path d="M0,0 L10,5 L0,10 z" style={{ fill: HIGHLIGHT_COLOR }} />
         </marker>
       </defs>
       <path
         d={path}
         fill="none"
-        stroke={HIGHLIGHT_COLOR}
+        style={{ stroke: HIGHLIGHT_COLOR }}
         strokeWidth={width}
         strokeOpacity={0.9}
         strokeLinecap="round"
@@ -219,10 +243,8 @@ function ReturnEdgeInner({
   const runtime = useEdgeRuntime(requestId);
   const rps = runtime ? runtime.rps * (share ?? 1) : undefined;
   const highlight = useFlowHighlight(requestId);
-  const isDark = useAppStore((s) => s.theme) === "dark";
-  const idleStroke = isDark ? "rgba(150, 165, 195, 0.32)" : "rgba(90, 105, 130, 0.45)";
   const flowing = runtime !== undefined && runtime.rps > 0;
-  const stroke = flowing ? EDGE_STATUS_COLOR[runtime.status] : idleStroke;
+  const stroke = flowing ? EDGE_STATUS_COLOR[runtime.status] : IDLE_STROKE;
   const [edgePath] = getBezierPath({
     sourceX,
     sourceY,
@@ -284,10 +306,10 @@ function RequestEdgeInner({
   const plan = useCanvasStore((s) => planBadges(s.nodes, s.edges).get(copy?.instanceOf ?? id));
   // The Flow tab's hovered step (FLW-39): a string per edge, so only it re-renders.
   const highlight = useFlowHighlight(copy?.instanceOf ?? id);
+  // A copy drawn to an instance card has another id: it never draws.
+  const drawing = useEdgeDrawing(id) && !copy?.instanceOf;
   const rps = runtime ? runtime.rps * (copy?.share ?? 1) : undefined;
   const flowing = runtime !== undefined && runtime.rps > 0;
-  const isDark = useAppStore((s) => s.theme) === "dark";
-  const idleStroke = isDark ? "rgba(150, 165, 195, 0.32)" : "rgba(90, 105, 130, 0.45)";
   const edgeData = (data ?? {}) as CustomEdgeData;
   const protocol = edgeData.protocol;
   const label = edgeData.label;
@@ -301,7 +323,7 @@ function RequestEdgeInner({
     targetPosition,
   });
 
-  // Blast radius (Spec 08): a dashed orange trace on the fault's target
+  // Blast radius (Spec 08): a dashed err-colored trace (never the accent: that is the selection) on the fault's target
   // edge, a pulsing one on edges it degrades. Drawn under the edge stroke.
   const blast = runtime?.blast;
   const badge = protocol ? protocolBadge[protocol] : null;
@@ -320,7 +342,7 @@ function RequestEdgeInner({
         <path
           d={edgePath}
           fill="none"
-          stroke="#fb923c"
+          stroke="var(--sf-err)"
           strokeWidth={edgeStrokeWidth(rps) + 5}
           strokeLinecap="round"
           strokeOpacity={blast === "target" ? 0.75 : 0.5}
@@ -331,7 +353,7 @@ function RequestEdgeInner({
       )}
       <ArrowMarker
         id={markerIdOf(id)}
-        color={flowing ? EDGE_STATUS_COLOR[runtime.status] : idleStroke}
+        color={flowing ? EDGE_STATUS_COLOR[runtime.status] : IDLE_STROKE}
       />
       {/* Main edge: always a solid line with the arrow at the callee; no response drawn = async */}
       <BaseEdge
@@ -340,10 +362,19 @@ function RequestEdgeInner({
         markerEnd={`url(#${markerIdOf(id)})`}
         style={{
           ...style,
-          stroke: flowing ? EDGE_STATUS_COLOR[runtime.status] : idleStroke,
+          stroke: flowing ? EDGE_STATUS_COLOR[runtime.status] : IDLE_STROKE,
           strokeOpacity: flowing ? 0.6 : 1,
           strokeWidth: edgeStrokeWidth(rps),
         }}
+        // The edge the user just connected draws itself (450 ms, `edge-draw`, a dash over the
+        // path normalized to length 1); only this edge, only after a user connect (`motionStore`).
+        {...(drawing
+          ? {
+              "data-drawing": "",
+              pathLength: 1,
+              onAnimationEnd: () => clearEdgeConnected(id),
+            }
+          : null)}
       />
       {highlight === "req" && (
         <FlowHighlightPath

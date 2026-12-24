@@ -74,17 +74,86 @@ export async function openTab(page: Page, name: string | RegExp) {
   await tab.click();
 }
 
-/** Add a component through the palette's "Add X to canvas" button. */
+/**
+ * Open the dock's "All components" panel (the whole palette with its search) and wait for it. A no-op
+ * when it is already open, and below 768 px, where there is no dock: the palette is the drawer the
+ * test opens itself.
+ */
+export async function openPalette(page: Page) {
+  const toggle = page.getByRole("button", { name: "All components", exact: true });
+  if ((await toggle.count()) === 0) return;
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await expect(page.getByPlaceholder("Search components...")).toBeVisible();
+}
+
+/** Close the dock's panel if it is open (so it does not sit over the canvas a drop is aimed at). */
+export async function closePalette(page: Page) {
+  const toggle = page.getByRole("button", { name: "All components", exact: true });
+  if ((await toggle.count()) === 0) return;
+  if ((await toggle.getAttribute("aria-expanded")) === "true") await toggle.click();
+  await expect(page.getByPlaceholder("Search components...")).toBeHidden();
+}
+
+/**
+ * Add a component through an "Add X to canvas" button: the dock's tile when it shows one for the label,
+ * else the palette's, in the "All components" panel it opens first (and closes after).
+ */
 export async function quickAdd(page: Page, label: string) {
-  await page
-    .getByRole("button", { name: `Add ${label} to canvas` })
-    .first()
-    .click();
+  const name = `Add ${label} to canvas`;
+  const tile = page.getByTestId("stage-dock").getByRole("button", { name });
+  if (await tile.isVisible()) {
+    await tile.click();
+    return;
+  }
+  const panel = page.getByTestId("stage-dock-panel");
+  if ((await panel.count()) > 0) {
+    await openPalette(page);
+    await panel.getByRole("button", { name }).first().click();
+    await closePalette(page);
+    return;
+  }
+  await page.getByRole("button", { name }).first().click();
 }
 
 export async function center(locator: Locator) {
   const box = (await locator.boundingBox())!;
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+/**
+ * Click a spot of the empty canvas (the pane itself is what the click lands on): the pane fills the
+ * screen under the floating cards, so a fixed corner of it is a card or a node now. Searches a grid
+ * of the canvas outward from its center; throws when nothing on it is free.
+ */
+export async function clickEmptyPane(page: Page) {
+  const spot = await page.evaluate(() => {
+    const flow = document.querySelector(".react-flow")!.getBoundingClientRect();
+    const cx = flow.left + flow.width / 2;
+    const cy = flow.top + flow.height / 2;
+    const points: { x: number; y: number }[] = [];
+    for (let x = flow.left + 8; x < flow.right; x += 24) {
+      for (let y = flow.top + 8; y < flow.bottom; y += 24) points.push({ x, y });
+    }
+    points.sort((a, b) => Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy));
+    return (
+      points.find((p) => {
+        const hit = document.elementFromPoint(p.x, p.y);
+        return !!hit && hit.classList.contains("react-flow__pane");
+      }) ?? null
+    );
+  });
+  if (!spot) throw new Error("no empty spot on the canvas pane");
+  await page.mouse.click(spot.x, spot.y);
+}
+
+/**
+ * The center of a palette item on screen, scrolled into view first: the palette is a short
+ * floating card (the rest of its list is below its edge), so an item's box can be out of sight.
+ */
+export async function paletteItemCenter(page: Page, id: string) {
+  const item = page.locator(`[data-palette-item="${id}"]`).first();
+  await item.scrollIntoViewIfNeeded();
+  return center(item);
 }
 
 /** Drag from one node's source handle to another's target handle (node ids start with the component id). */

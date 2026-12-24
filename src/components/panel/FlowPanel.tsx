@@ -1,125 +1,31 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Edge, Node } from "@xyflow/react";
 import { RefreshCw } from "lucide-react";
-import type { GraphTrace } from "@/engine/core/trace";
 import { NO_ENTRY_WARNING } from "@/engine/constants";
 import { sequenceLayout } from "@/lib/sequenceLayout";
-import { topologySignature } from "@/lib/topology";
-import { useCanvasStore, type ComponentNodeData } from "@/store/canvasStore";
-import { useChaosStore } from "@/store/chaosStore";
 import { setFlowHighlight } from "@/store/flowHighlightStore";
-import { useRuntimeStore } from "@/store/runtimeStore";
 import { SequenceDiagram } from "./SequenceDiagram";
 import { SECTION_TITLE } from "./styles";
+import { useRequestTrace } from "./useRequestTrace";
 
 /** Message without a snapshot (FLW-37): the structure only. */
 export const NO_TIMINGS_MESSAGE = "Run the simulation or Analyze to see the timings";
 
-/** The trace follows the run's load, but only when it moves by more than this factor (not every tick). */
-const RPS_STEP = 1.25;
-
-/** What the trace depends on: the structure, the params and the edge calls (never positions). */
-function designKey(nodes: readonly Node[], edges: readonly Edge[]): string {
-  let key = topologySignature(nodes, edges);
-  for (const n of nodes) {
-    if (n.type !== "text") key += JSON.stringify((n.data as ComponentNodeData).params);
-  }
-  for (const e of edges) key += JSON.stringify((e.data as { rule?: unknown } | undefined)?.rule);
-  return key;
-}
-
-/**
- * The latest snapshot's offered load, followed without re-rendering on every
- * tick: it changes only when the load moves by more than `RPS_STEP`, or a
- * snapshot appears or goes away. Undefined without a snapshot.
- */
-function useTraceRps(): number | undefined {
-  const [rps, setRps] = useState<number | undefined>(
-    () => useRuntimeStore.getState().latest?.offeredRps,
-  );
-  useEffect(
-    () =>
-      useRuntimeStore.subscribe((s) => {
-        const next = s.latest?.offeredRps;
-        setRps((prev) => {
-          if (next === undefined || prev === undefined) return next;
-          if (!(prev > 0) || !(next > 0)) return next;
-          return Math.abs(Math.log(next / prev)) > Math.log(RPS_STEP) ? next : prev;
-        });
-      }),
-    [],
-  );
-  return rps;
-}
-
-/** The run's active faults as a stable key (their ids, sorted): it changes on inject or heal, not on a tick. */
-function useActiveFaultsKey(): string {
-  return useChaosStore((s) =>
-    s.faults
-      .filter((f) => f.active)
-      .map((f) => f.id)
-      .sort()
-      .join(","),
-  );
-}
-
-interface Traced {
-  trace: GraphTrace;
-  labels: Record<string, string>;
-  /** Traced with a snapshot's load: the times mean something. */
-  timed: boolean;
-}
-
 /**
  * The Flow tab (request-flow, FLW-33..41): one read or write request through
- * the design as a sequence diagram. The trace runs in the engine worker
- * (`traceCanvas`, lazy) at the latest snapshot's load under the run's active
- * faults, and is recomputed only when the design, the class, the request
- * number, the existence/level of the load or the set of active faults
- * change — never on a tick. Read-only: it works on reference tabs.
+ * the design as a sequence diagram. The trace itself (`useRequestTrace`, shared
+ * with the trace card) runs in the engine worker at the latest snapshot's load
+ * under the run's active faults, and is recomputed only when the design, the
+ * class, the request number, the existence/level of the load or the set of
+ * active faults change — never on a tick. Read-only: it works on reference tabs.
  */
 export function FlowPanel() {
-  const key = useCanvasStore((s) => designKey(s.nodes, s.edges));
-  const rps = useTraceRps();
-  const faultsKey = useActiveFaultsKey();
   const [cls, setCls] = useState<"read" | "write">("read");
   const [index, setIndex] = useState(0);
-  const [traced, setTraced] = useState<Traced | null>(null);
-  const [failed, setFailed] = useState(false);
   // Traces asked for so far, on the section's `data-traces` (e2e: a tick must not trigger one).
   const section = useRef<HTMLElement>(null);
-  const runs = useRef(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    runs.current++;
-    section.current?.setAttribute("data-traces", String(runs.current));
-    const { nodes, edges } = useCanvasStore.getState();
-    const faults = useChaosStore
-      .getState()
-      .faults.filter((f) => f.active)
-      .map((f) => f.spec);
-    const labels: Record<string, string> = {};
-    for (const n of nodes) {
-      if (n.type !== "text") labels[n.id] = (n.data as ComponentNodeData).label ?? n.id;
-    }
-    import("@/engine/client")
-      .then(({ traceCanvas }) => traceCanvas(nodes, edges, { rps, cls, index, faults }))
-      .then((trace) => {
-        if (cancelled) return;
-        setTraced({ trace, labels, timed: rps !== undefined });
-        setFailed(false);
-      })
-      .catch((err) => {
-        console.error("Request trace failed", err);
-        if (!cancelled) setFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [key, rps, cls, index, faultsKey]);
+  const { traced, failed } = useRequestTrace({ cls, index, counter: section });
 
   // The highlight belongs to this tab: leave nothing lit behind.
   useEffect(() => () => setFlowHighlight(null), []);
