@@ -32,8 +32,27 @@ describe("replicaEffect", () => {
     expect(replicaEffect(eventual, 1, undefined).staleShare).toBe(1 / 3);
   });
 
+  it("loses nothing for a loss that is not a finite number", () => {
+    for (const lost of [NaN, Infinity, -Infinity, "2" as unknown as number]) {
+      expect(replicaEffect(eventual, lost, undefined), String(lost)).toMatchObject({
+        lost: 0,
+        survivors: 3,
+        staleShare: 0,
+      });
+    }
+  });
+
+  it("takes a lag that is not a finite number as unknown, so not in sync", () => {
+    for (const lag of [NaN, Infinity, -Infinity, "0" as unknown as number]) {
+      expect(replicaEffect(eventual, 1, lag).staleShare, String(lag)).toBe(1 / 3);
+    }
+  });
+
   it("reads a node's lag only when it is a finite number", () => {
     expect(replicationLagOf({ params: { replicationLagMs: 0 } })).toBe(0);
     expect(replicationLagOf({ params: {} })).toBeUndefined();
+    for (const lag of [NaN, Infinity, -Infinity, "0"]) {
+      expect(replicationLagOf({ params: { replicationLagMs: lag } }), String(lag)).toBeUndefined();
+    }
   });
 });

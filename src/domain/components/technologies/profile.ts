@@ -110,17 +110,18 @@ export interface PartitionThrottle {
 export type TechThrottle = QuotaThrottle | PartitionThrottle;
 
 /**
- * The copies of one store's data and how many must be up to serve a read or a
- * write: the CAP behavior of a node under a replica loss, resolved from its
- * params. Not always the copies one request contacts (a MongoDB w:1 write asks
- * the primary alone, and there is a primary only while a majority is up).
+ * The copies of one store's data and how many must be in step to serve a read
+ * or a write: the CAP behavior of a node under a replica loss, resolved from
+ * its params. Not always the copies one request contacts (a MongoDB w:1 write
+ * asks the primary alone, and there is a primary only while a majority is in
+ * step).
  */
 export interface TechReplicaSet {
   /** Copies of the set (RF, instances, members per shard). */
   replicas: number;
-  /** Copies that must be up for a read to be served. */
+  /** Copies that must be in step for a read to be served. */
   readQuorum: number;
-  /** Copies that must be up for a write to be served. */
+  /** Copies that must be in step for a write to be served. */
   writeQuorum: number;
   /** A read may return from a lagging copy even with the whole set up. */
   eventualReads: boolean;

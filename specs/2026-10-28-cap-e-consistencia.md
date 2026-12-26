@@ -44,9 +44,9 @@ Sob uma falha de perda de réplicas, cada store de dados se comporta como a tecn
 interface TechReplicaSet {
   /** Cópias do conjunto (RF, instâncias, membros por shard). */
   replicas: number;
-  /** Cópias que precisam estar de pé para uma leitura ser atendida. */
+  /** Cópias que precisam estar em dia para uma leitura ser atendida. */
   readQuorum: number;
-  /** Cópias que precisam estar de pé para uma escrita ser atendida. */
+  /** Cópias que precisam estar em dia para uma escrita ser atendida. */
   writeQuorum: number;
   /** Uma leitura pode voltar de uma cópia atrasada mesmo com o conjunto inteiro. */
   eventualReads: boolean;
@@ -70,11 +70,11 @@ No MongoDB, `m` conta o primário e os secundários de um shard, e `⌊m/2⌋+1`
 
 `lostReplicas` é um `ModifierKind` novo, com valor = réplicas perdidas. A falha **"Replica loss"** (categoria `data`, alvo `node`) o constrói; `effectsAt` dobra pelo máximo, e `faultView`/`analyze`/tick leem o valor. Nada no tick conhece o id da falha: ele só sabe quantas réplicas sobraram. O `sql-db` primário continua com `db-primary-failure` (que já modela failover) e não é alvo de `replica-loss`; o nó `read-replica` participa com `readQuorum = 1` e `eventualReads = true`.
 
-**Regra de comportamento** (a mesma para tick e Analyze, em `core/tech.ts`). A perda é **ordenada e determinística**: as cópias primeiro, o primário por último — a queda do primário é assunto de `db-primary-failure`, que já modela o failover. `lost = min(intensidade, replicas − 1)`. Assim o mesmo grafo e a mesma falha dão sempre o mesmo resultado, e nenhum primário morre: o do MongoDB sobrevive, mas renuncia quando só enxerga a minoria.
+**Regra de comportamento** (a mesma para tick e Analyze, em `core/replica.ts`). A perda é **ordenada e determinística**: as cópias primeiro, o primário por último — a queda do primário é assunto de `db-primary-failure`, que já modela o failover. `lost = min(intensidade, replicas − 1)`. Assim o mesmo grafo e a mesma falha dão sempre o mesmo resultado, e nenhum primário morre: o do MongoDB sobrevive, mas renuncia quando só enxerga a minoria.
 
 - `survivors = replicas − lost`.
 - Escrita: se `survivors < writeQuorum`, a escrita falha para todo store (entra em `errorRate`/`drops`).
-- Leitura: se `survivors < readQuorum`, **recusa** (erro), seja o store rotulado CP ou AP — não há cópias de pé suficientes para quem atende a leitura, e é isso que `consistencyLevel = QUORUM/ALL`, `readConsistency = strong` (só o líder atende, e ele precisa do quórum do grupo) e `readPreference = primary` significam.
+- Leitura: se `survivors < readQuorum`, **recusa** (erro), seja o store rotulado CP ou AP — não há cópias em dia suficientes para quem atende a leitura, e é isso que `consistencyLevel = QUORUM/ALL`, `readConsistency = strong` (só o líder atende, e ele precisa do quórum do grupo) e `readPreference = primary` significam.
 - Leitura com `survivors ≥ readQuorum` e `eventualReads`: serve e conta stale na fração `lost / replicas`, porque a resposta pode vir de uma cópia que não recebeu o último write. Nó com `replicationLagMs` só conta stale quando o lag é > 0 (lag 0 = réplica em dia).
 - Leitura com `survivors ≥ readQuorum` e `!eventualReads`: fresca.
 - `Technology.cap` é só rótulo (CP, AP ou `none`, sem rótulo, onde o CAP não se aplica ou não classifica: LB, gateway, fila, pub/sub, Memcached e banco de primário único, como PostgreSQL e MySQL); quem decide o comportamento são `readQuorum`/`writeQuorum`/`eventualReads`, que saem dos params.

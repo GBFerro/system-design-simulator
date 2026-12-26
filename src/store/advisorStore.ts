@@ -157,7 +157,11 @@ export function recentTechLoad(
   return { writeLoad: meanOf(window, (m) => m.writeRps), limits };
 }
 
-/** Over the same window as `recentLoad`, the mean stale reads of the nodes that had any. */
+/**
+ * Over the same window as `recentLoad`, the mean stale reads of the nodes that
+ * had any, taken over the snapshots that HAVE them: clean ones don't dilute it,
+ * so the finding shows the fault's rate from its first second, like the panel.
+ */
 function recentStaleReads(
   history: readonly TickSnapshot[],
   latest: TickSnapshot | null,

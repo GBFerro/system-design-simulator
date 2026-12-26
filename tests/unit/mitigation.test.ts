@@ -206,52 +206,65 @@ describe("mitigations (CHS-06)", () => {
 });
 
 describe("replica loss tips follow the store's technology", () => {
-  const CASSANDRA = ["replication", "consistency", "repair"];
-  const SQL_FACTS = [/asynchronous/, /read-your-writes traffic to the primary/, /out of rotation/];
-  /** [componentId, technology, tip keys, a fact each store must be told] */
-  const STORES: [string, string, string[], RegExp[]][] = [
-    ["nosql-db", "cassandra", CASSANDRA, [/replication factor of 3/, /\bONE\b/, /anti-entropy/]],
-    ["nosql-db", "scylladb", CASSANDRA, [/replication factor of 3/, /\bONE\b/, /anti-entropy/]],
-    [
-      "nosql-db",
-      "dynamodb",
-      ["replication", "consistency"],
-      [
-        /three copies across zones/,
-        /ConsistentRead/,
-        /twice the read capacity/,
-        /global secondary/,
-      ],
-    ],
-    [
-      "nosql-db",
-      "mongodb",
-      ["replication", "consistency", "durability"],
-      [
-        /odd number of voting members/,
-        /steps down and writes stop/,
-        /Read from the primary/,
-        /secondaryPreferred/,
-        /w: "majority"/,
-      ],
-    ],
-    ["read-replica", "postgres", ["consistency", "repair"], SQL_FACTS],
-    ["read-replica", "mysql", ["consistency", "repair"], SQL_FACTS],
-    ["read-replica", "aurora-postgres", ["consistency", "repair"], SQL_FACTS],
-    [
-      "cache",
-      "redis",
-      ["consistency", "writes"],
-      [/read from the primary/, /TTL/, /min-replicas-to-write/],
-    ],
-    ["search", "opensearch", ["replication", "repair"], [/per shard/, /source of truth/]],
-    [
-      "object-storage",
-      "s3",
-      ["consistency"],
-      [/strongly consistent/, /three Availability Zones/, /no consistency setting/],
-    ],
+  /** The tips as the candidate reads them, by key: every sentence is content. */
+  type Tips = Record<string, string>;
+  const CASSANDRA: Tips = {
+    replication:
+      "Keep a replication factor of 3 spread over zones, so losing one copy still leaves the quorums the requests ask for (R + W > RF reads your own writes).",
+    consistency:
+      "Choose the consistency level per operation: quorum for read-your-writes, ONE when availability matters more than a possibly stale read.",
+    repair:
+      "Run anti-entropy repair and watch replication lag, so a copy that comes back catches up instead of serving old data.",
+  };
+  const DYNAMODB: Tips = {
+    replication: "AWS manages three copies across zones: their number isn't yours to set.",
+    consistency:
+      "Use strongly consistent reads (ConsistentRead) where a read must return the latest write: they cost twice the read capacity of eventually consistent ones and aren't available on global secondary indexes.",
+  };
+  const MONGODB: Tips = {
+    replication:
+      "Run an odd number of voting members spread over zones, so losing one still leaves a majority. A primary that can't see a majority steps down and writes stop.",
+    consistency:
+      "Read from the primary when a read must see the last write, secondaryPreferred when availability matters more.",
+    durability: 'w: "majority" keeps an acknowledged write through a failover.',
+  };
+  const SQL_REPLICA: Tips = {
+    consistency: "Replication is asynchronous: send read-your-writes traffic to the primary.",
+    repair: "Watch replication lag and take a replica that falls behind out of rotation.",
+  };
+  const REDIS: Tips = {
+    consistency:
+      "Replication is asynchronous: read from the primary when a stale value matters, and bound staleness with a TTL.",
+    writes:
+      "min-replicas-to-write makes the primary refuse writes when too few replicas are in touch.",
+  };
+  const OPENSEARCH: Tips = {
+    replication: "Keep at least one replica per shard in another zone.",
+    repair: "Treat the index as a derived copy: re-index it from the source of truth.",
+  };
+  const S3: Tips = {
+    consistency:
+      "S3 is strongly consistent, and S3 Standard keeps objects in at least three Availability Zones: there is no consistency setting to tune.",
+  };
+  const NEUTRAL: Tips = {
+    replication: "Spread the copies over zones, so losing one still leaves enough to serve.",
+    consistency: "Decide which reads must see the last write and which can accept older data.",
+  };
+  /** [componentId, technology, its tips] */
+  const STORES: [string, string, Tips][] = [
+    ["nosql-db", "cassandra", CASSANDRA],
+    ["nosql-db", "scylladb", CASSANDRA],
+    ["nosql-db", "dynamodb", DYNAMODB],
+    ["nosql-db", "mongodb", MONGODB],
+    ["read-replica", "postgres", SQL_REPLICA],
+    ["read-replica", "mysql", SQL_REPLICA],
+    ["read-replica", "aurora-postgres", SQL_REPLICA],
+    ["cache", "redis", REDIS],
+    ["search", "opensearch", OPENSEARCH],
+    ["object-storage", "s3", S3],
   ];
+  const expected = (tips: Tips) =>
+    Object.entries(tips).map(([key, text]) => ({ id: `replica-loss:${key}`, text }));
   /** Settings of one store that must not be offered to another. */
   const SETTINGS: [RegExp, string[]][] = [
     [/[Rr]eplication factor|\bONE\b|anti-entropy|R \+ W|quorum/, ["cassandra", "scylladb"]],
@@ -278,11 +291,10 @@ describe("replica loss tips follow the store's technology", () => {
     expect(offered.sort()).toEqual(STORES.map(([c, t]) => `${c}:${t}`).sort());
   });
 
-  it.each(STORES)("%s on %s: its own tips and no other store's settings", (c, t, keys, facts) => {
+  it.each(STORES)("%s on %s: its own tips and no other store's settings", (c, t, own) => {
     const tips = mitigationsFor(fault, graphOf(c, t), ctx);
-    expect(tips.map((m) => m.id)).toEqual(keys.map((k) => `replica-loss:${k}`));
+    expect(tips).toEqual(expected(own));
     const text = tips.map((m) => m.text).join(" ");
-    for (const fact of facts) expect(text).toMatch(fact);
     for (const [setting, owners] of SETTINGS) {
       if (!owners.includes(t)) expect(text).not.toMatch(setting);
     }
@@ -291,12 +303,8 @@ describe("replica loss tips follow the store's technology", () => {
   it("a store without a technology, or a target that left the design, gets neutral tips", () => {
     for (const g of [graphOf("nosql-db", "generic"), { nodes: [], edges: [] }]) {
       const tips = mitigationsFor(fault, g, ctx);
-      expect(tips.map((m) => m.id)).toEqual([
-        "replica-loss:replication",
-        "replica-loss:consistency",
-      ]);
+      expect(tips).toEqual(expected(NEUTRAL));
       const text = tips.map((m) => m.text).join(" ");
-      expect(text).toMatch(/leaves enough to serve.*must see the last write/);
       for (const [setting] of SETTINGS) expect(text).not.toMatch(setting);
     }
   });

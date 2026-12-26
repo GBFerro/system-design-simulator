@@ -108,6 +108,13 @@ describe("stale reads in the advisor store", () => {
     expect(stale()?.detail).toMatch(/^20 rps \(30% of reads\)/);
   });
 
+  it("averages only the snapshots that have stale reads, not the clean ones of the window", () => {
+    setFaults([lossOn("store")]);
+    const clean = [1, 2, 3, 4].map((t) => snap(t, undefined));
+    live(...clean, snap(5, half));
+    expect(stale()?.detail).toMatch(/^40 rps \(50% of reads\)/);
+  });
+
   it("clears as soon as the fault is healed, with the run paused and the window still stale", () => {
     setFaults([lossOn("store")]);
     live(snap(1, half));
