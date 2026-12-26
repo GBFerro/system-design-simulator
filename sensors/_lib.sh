@@ -114,6 +114,7 @@ SEP=$'\x1e'   # separator token
 OP=$'\x1f'    # prefix of an operator token (a quoted ">" stays a word)
 SUB_IN=$'\x1c'  # "(": a subshell starts; a `cd` inside it does not outlive it
 SUB_OUT=$'\x1d' # ")"
+FORK=$'\x1b'    # a lone "|" or "&": the command beside it runs in its own process
 
 # Tokenizes one line into TOKENS: words (quotes removed), "${OP}>" / "${OP}>>" / "${OP}<<" ...
 tokenize_line() {
@@ -159,6 +160,7 @@ tokenize_line() {
           '<'*) TOKENS+=("${OP}<") ;;
           '('*) TOKENS+=("$SUB_IN") ;;
           ')'*) TOKENS+=("$SUB_OUT") ;;
+          '|'* | '&'*) TOKENS+=("$FORK") ;;
           *) TOKENS+=("$SEP") ;;
         esac ;;
       *) tok+="$c"; intok=1 ;;
@@ -176,8 +178,10 @@ tokenize_line() {
 #   CMD_CWD     the directory it runs in (after any earlier `cd` in the text)
 #   CMD_CWDS    every directory the text has been in so far, the start included
 #   CMD_UNSURE  1 once the text did something this parser does not follow exactly (any `(` or `)`,
-#               which also covers `case` patterns; `cd -`; `pushd`): CMD_CWD is then a guess, and
-#               the real directory is one of CMD_CWDS. A sensor judging by directory checks them all.
+#               which also covers `case` patterns; a lone `|` or `&`; `cd -`; `pushd`): CMD_CWD is
+#               then a guess, and the real directory is one of CMD_CWDS. A sensor judging by
+#               directory checks them all. Not covered (as before this flag): a `cd` the parser
+#               never sees as a command, e.g. inside `{ … }`, after `then` or `!`, or `cd -- X`.
 CMD_UNSURE=0
 CMD_CWDS=()
 for_each_command() {
@@ -198,14 +202,15 @@ for_each_command() {
     for ((j = 0; j < ${#toks[@]}; j++)); do
       tok="${toks[j]}"
       case "$tok" in
-        "$SUB_IN" | "$SUB_OUT")
+        "$SUB_IN" | "$SUB_OUT" | "$FORK")
           if [ ${#words[@]} -gt 0 ] || [ ${#redirs[@]} -gt 0 ]; then
             _dispatch_command "$cb"
             cwd="$_NEXT_CWD"
             _seen_cwd "$cwd"
           fi
           words=() assigns=() redirs=() pending=""
-          CMD_UNSURE=1 # a `)` may close a subshell, a `case` pattern or nothing
+          CMD_UNSURE=1 # a `)` may close a subshell, a `case` pattern or nothing; a pipeline side or
+          # a background job is its own process, so a `cd` there does not move this shell
           continue ;;
       esac
       if [ -n "$pending" ]; then

@@ -106,6 +106,10 @@ expect 0 $s "cd into a task-branch worktree, commit" "$(bash_cmd "cd '$(native "
 expect 0 $s "git -C a task-branch worktree commit" "$(bash_cmd "git -C '$(native "$sandbox/ptree")' commit -m x")"
 expect 0 $s "cd into a task-branch worktree, push" "$(bash_cmd "cd '$(native "$sandbox/ptree")' && git push -u origin feat/wt")"
 expect 0 $s "switch -c, then a subshell, commit" "$(bash_cmd 'git switch -c feat/y && (true) && git commit -m x')"
+# A pipeline side or a background job is its own process: its `cd` leaves this shell on main.
+expect 2 $s "a cd in a pipeline does not move the shell" "$(bash_cmd "cd '$(native "$sandbox/ptree")' | true; git commit -m x")"
+expect 2 $s "a cd in the background does not move the shell" "$(bash_cmd "cd '$(native "$sandbox/ptree")' & git commit -m x")"
+expect 2 $s "a cd on a pipeline's right side does not move it" "$(bash_cmd "true | cd '$(native "$sandbox/ptree")'; git commit -m x")"
 # Conservative on purpose: once a subshell blurs the directory, main (the start) still counts.
 expect 2 $s "a subshell commit in a task tree from main blocks" "$(bash_cmd "(cd '$(native "$sandbox/ptree")' && git commit -m x)")"
 expect 2 $s "back from the worktree to main, commit" "$(bash_cmd "cd '$(native "$sandbox/ptree")' && cd '$(native "$repo")' && git commit -m x")"
@@ -147,6 +151,7 @@ expect 2 $s "switch main, bash -c, commit" "$(bash_cmd "git switch main && bash 
 expect 2 $s "a case pattern's ) does not undo a cd" "$(bash_cmd "(cd '$(native "$sandbox/mtree")'; case x in a) true;; esac; git commit -m x)")"
 expect 2 $s "cd - after a subshell detour" "$(bash_cmd "cd '$(native "$sandbox/mtree")' && cd '$(native "$repo")' && ( cd '$(native "$sandbox/ftree")' && true ) && cd - && git commit -m x")"
 expect 2 $s "popd after a pushd inside a subshell" "$(bash_cmd "cd '$(native "$sandbox/mtree")' && (cd '$(native "$repo")'; pushd '$(native "$sandbox/ftree")') ; popd && git commit -m x")"
+expect 2 $s "push HEAD once unsure, from a main tree met earlier" "$(bash_cmd "(cd '$(native "$sandbox/mtree")'); cd '$(native "$sandbox/ftree")'; git push origin HEAD")"
 expect 0 $s "a plain cd into a task tree stays exact" "$(bash_cmd "cd '$(native "$sandbox/ftree")' && git commit -m x")"
 expect 0 $s "switch main elsewhere, commit in the task tree" "$(bash_cmd "git -C '$(native "$sandbox/ftree")' status && git switch main && cd '$(native "$sandbox/ftree")' && git commit -m x")"
 git -C "$repo" worktree remove --force "$sandbox/ftree" 2>/dev/null
@@ -209,6 +214,9 @@ expect 0 $s "> inside a heredoc body" "$(bash_cmd $'cat > notes.tmp <<\'EOF\'\nx
 expect 0 $s "sed -i inside an argument" "$(bash_cmd 'gh pr create --body "use sed -i on README.md"')"
 mkdir -p "$sandbox/wt/src" && echo a >"$sandbox/wt/src/has.ts"
 expect 2 $s "a cd inside ( ) does not outlive it" "$(bash_cmd "(cd '$(native "$sandbox/wt")' && true) && echo hi > README.md")"
+expect 2 $s "a cd in a pipeline does not move the shell (write)" "$(bash_cmd "cd '$(native "$sandbox/wt")' | true; echo hi > README.md")"
+expect 2 $s "a cd in the background does not move the shell (write)" "$(bash_cmd "cd '$(native "$sandbox/wt")' & echo hi > README.md")"
+expect 2 $s "sed -i once unsure still sees the start's files" "$(bash_cmd "cd '$(native "$sandbox/wt")' | true; sed -i s/a/b/ README.md")"
 expect 2 $s "a case pattern's ) does not undo a cd (write)" "$(bash_cmd "cd '$(native "$sandbox/wt")' && (cd '$(native "$repo")'; case x in a) true;; esac; echo hi > README.md)")"
 # Conservative on purpose: inside ( … ) the start directory still counts, so a relative write that
 # would be a repo file there blocks. `cd <dir> && …` without the parentheses stays exact.
