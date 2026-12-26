@@ -92,6 +92,13 @@ Decisions 8 to 16 answer the draft's open questions. The user decided them on 20
     names others, from the slice-1 screenshots.
 16. **Summary step:** the mockup's "where the time went" bar stays out of the pilot.
 
+Decided by the user on 2026-12-03, from what building slice 3 showed:
+
+17. **Summary structure:** the Summary step's structural lines compare with step 1, the same
+    baseline as its metrics (criterion 23).
+18. **Two more tests change on purpose**, listed under "Existing tests this spec changes on
+    purpose".
+
 ## Acceptance criteria
 
 Criteria are grouped by slice. "Light" means `<html>` without `.dark`; "dark" means `<html
@@ -222,7 +229,8 @@ class="dark">`. Token values are exact hex, compared case-insensitively after `g
     same graph under the step's fault. On step 5 (Summary), before is step 1 and after is step 3.
     Step 1 shows its values with no before. Structural lines (`[data-lesson-change="added"]`,
     `"removed"`, `"instances"`) name the components the step's graph adds or removes and the
-    instance counts it changes, compared with the previous step. While measuring, the list shows
+    instance counts it changes, compared with the previous step, except on step 5 (Summary), where
+    they compare with step 1 as the metrics do (decision 17). While measuring, the list shows
     "Measuring…".
 24. `measureLessonStep(lesson, i)` (pure, in-thread `analyze()` at the problem's peak, reads +
     writes, with its read ratio, as `scoring/measure.ts` does) returns bit-identical values when
@@ -499,6 +507,15 @@ a tab click. Four places in three files:
   `"chaos"`.
 - `tests/e2e/wizard.spec.ts:20-23`: `TABS_BY_STEP` puts "Lesson" first for Design, Simulate and
   Failures. The opening-tab assertion at `:55-57` stays and then checks Lesson.
+
+Two more, missed by that search and added on 2026-12-03 (decision 18), setup only, with every
+assertion unchanged:
+
+- `tests/e2e/traffic.spec.ts` (`openLiveTraffic`): opens straight on Simulate. Walking there from
+  Design opens Lesson, whose measuring starts the engine worker, and the test asserts that the
+  worker does not exist before play.
+- `tests/e2e/redesign-2.spec.ts`, the slice-2 test "a change to the design asks for one new
+  trace…": clicks the Props tab after the step change, because Lesson opens first.
 
 No other test relies on a step's opening tab. `openTab` (`helpers.ts:69-75`) always clicks its
 tab, `openTool` sets its tab explicitly, and tests that start on a step through `open()` get

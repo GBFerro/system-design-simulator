@@ -1,7 +1,7 @@
 import { getViewportForBounds } from "@xyflow/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PROBLEMS } from "@/data/problems";
-import { framedViewport, framedViewportNow } from "@/lib/framing";
+import { framedViewport, framedViewportFrom, framedViewportNow } from "@/lib/framing";
 import { buildReferenceGraph } from "@/lib/loadReference";
 import { CARD_FIT_MARGIN, DEFAULT_NODE_SIZE, STAGE_CARD_SELECTOR } from "@/lib/placement";
 
@@ -132,5 +132,117 @@ describe("framedViewportNow", () => {
   it("is null with no canvas on screen", () => {
     vi.stubGlobal("document", { querySelector: () => null, querySelectorAll: () => [] });
     expect(framedViewportNow({ x: 0, y: 0, width: 1, height: 1 }, ZOOM)).toBeNull();
+  });
+});
+
+// Criterion 27 on a phone (redesign phase 2): a panel in the bottom sheet frames nodes in the strip
+// of canvas above the sheet, below the read-only hint and the pen toolbar.
+describe("framedViewportFrom", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const domBox = (left: number, top: number, width: number, height: number) => ({
+    getBoundingClientRect: () => ({
+      left,
+      top,
+      width,
+      height,
+      right: left + width,
+      bottom: top + height,
+    }),
+  });
+
+  /** The canvas runs from y 120 to the foot of the screen, as measured on a phone. */
+  function screen(width: number, height: number, shown: ReturnType<typeof domBox>[] = []) {
+    const flow = domBox(0, 120, width, height - 120);
+    vi.stubGlobal("document", {
+      querySelector: (sel: string) => (sel === ".react-flow" ? flow : null),
+      querySelectorAll: (sel: string) => (sel === STAGE_CARD_SELECTOR ? shown : []),
+    });
+  }
+
+  /** A button inside a bottom sheet whose top edge is at `sheetTop`; with none, outside any sheet. */
+  const button = (sheetTop?: number) =>
+    ({
+      closest: (sel: string) =>
+        sel === "[data-bottom-sheet]" && sheetTop !== undefined
+          ? domBox(0, sheetTop, 375, 568)
+          : null,
+    }) as unknown as Element;
+
+  /** Screen coordinates: the viewport is relative to the canvas, whose top is at 120. */
+  const drawn = (
+    bounds: { x: number; y: number; width: number; height: number },
+    view: { x: number; y: number; zoom: number },
+  ) => {
+    const box = onScreen(bounds, view);
+    return { ...box, top: box.top + 120, bottom: box.bottom + 120 };
+  };
+
+  const node = { x: 400, y: 300, ...DEFAULT_NODE_SIZE };
+  // the five instance cards of an expanded node (176 x 68 each, 84 px apart)
+  const stack = { x: 400, y: 300, width: 176, height: 404 };
+
+  // [screen width, screen height, sheet top (30% of the height)], the toolbar ends at y 182
+  const PHONES = [
+    [375, 812, 244],
+    [390, 844, 253],
+  ] as const;
+
+  for (const [width, height, sheetTop] of PHONES) {
+    for (const [what, bounds] of [
+      ["a node", node],
+      ["a stack of instance cards", stack],
+    ] as const) {
+      it(`at ${width}x${height} frames ${what} whole in the strip above the sheet`, () => {
+        screen(width, height);
+        const view = framedViewportFrom(bounds, button(sheetTop), ZOOM)!;
+        const box = drawn(bounds, view);
+        expect(box.bottom).toBeLessThanOrEqual(sheetTop);
+        expect(box.top).toBeGreaterThanOrEqual(182);
+        expect((box.left + box.right) / 2).toBeCloseTo(width / 2, 5);
+      });
+    }
+  }
+
+  it("zooms a stack out past the caller's floor, as the strip demands", () => {
+    screen(375, 812);
+    const view = framedViewportFrom(stack, button(244), ZOOM)!;
+    expect(view.zoom).toBeLessThan(ZOOM.minZoom);
+    expect(view.zoom).toBeGreaterThan(0.05);
+  });
+
+  it("stops at its own floor of 0.05", () => {
+    screen(375, 812);
+    expect(framedViewportFrom({ ...stack, height: 100000 }, button(244), ZOOM)!.zoom).toBe(0.05);
+  });
+
+  it("zooms in no further than the caller's maxZoom where the strip is roomy", () => {
+    screen(600, 1500);
+    expect(framedViewportFrom(node, button(450), ZOOM)!.zoom).toBe(1);
+    expect(framedViewportFrom(node, button(450), { ...ZOOM, maxZoom: 0.5 })!.zoom).toBe(0.5);
+  });
+
+  it("is the canvas's own 20% fit while the sheet covers none of the canvas", () => {
+    screen(375, 812);
+    // (wider than the screen, so the padding decides the zoom)
+    const wide = { x: 0, y: 0, width: 1000, height: 100 };
+    expect(framedViewportFrom(wide, button(812), ZOOM)).toEqual(
+      getViewportForBounds(wide, 375, 692, 0.05, 1, 0.2),
+    );
+  });
+
+  it("outside a sheet is the fit clear of the floating cards, at the caller's zoom limits", () => {
+    screen(1440, 1020, [domBox(1084, 204, 340, 800)]);
+    const far = { x: 0, y: 0, width: 100000, height: 100 };
+    expect(framedViewportFrom(node, button(), ZOOM)).toEqual(framedViewportNow(node, ZOOM));
+    // (the card pushes the node left of the canvas's middle)
+    expect(drawn(node, framedViewportFrom(node, button(), ZOOM)!).right).toBeLessThan(1084);
+    expect(framedViewportFrom(far, button(), ZOOM)!.zoom).toBe(ZOOM.minZoom);
+  });
+
+  it("is null with no canvas on screen, in a sheet or out of one", () => {
+    vi.stubGlobal("document", { querySelector: () => null, querySelectorAll: () => [] });
+    expect(framedViewportFrom(node, button(244), ZOOM)).toBeNull();
+    expect(framedViewportFrom(node, button(), ZOOM)).toBeNull();
   });
 });

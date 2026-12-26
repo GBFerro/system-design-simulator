@@ -16,6 +16,7 @@ import {
 // guided-ui, WIZ-01, WIZ-07..10, WIZ-12, WIZ-21..23.
 
 const ALL_TABS: RightTab[] = [
+  "lesson",
   "properties",
   "simulation",
   "flow",
@@ -34,9 +35,9 @@ describe("steps and their tools", () => {
   });
 
   it("each step shows only its tools (WIZ-08)", () => {
-    expect(TOOLS_BY_STEP.design).toEqual(["properties", "flow"]);
-    expect(TOOLS_BY_STEP.simulate).toEqual(["simulation", "flow", "properties"]);
-    expect(TOOLS_BY_STEP.failures).toEqual(["chaos", "slo", "properties"]);
+    expect(TOOLS_BY_STEP.design).toEqual(["lesson", "properties", "flow"]);
+    expect(TOOLS_BY_STEP.simulate).toEqual(["lesson", "simulation", "flow", "properties"]);
+    expect(TOOLS_BY_STEP.failures).toEqual(["lesson", "chaos", "slo", "properties"]);
     expect(TOOLS_BY_STEP.evaluate).toEqual(["score", "advisor", "cost", "tradeoffs", "properties"]);
   });
 
@@ -98,5 +99,27 @@ describe("asking for a tool (WIZ-10)", () => {
     expect(stepForTab("score", "simulate")).toBe("evaluate");
     expect(stepForTab("capacity", "evaluate")).toBe("problem");
     expect(stepForTab("capacity", "problem")).toBe("problem");
+  });
+});
+
+describe("the Lesson tab (redesign phase 2, criterion 21)", () => {
+  it("is the first tool of Design, Simulate and Failures and of no other step", () => {
+    expect(STEPS.filter((s) => TOOLS_BY_STEP[s].includes("lesson"))).toEqual([
+      "design",
+      "simulate",
+      "failures",
+    ]);
+    for (const s of ["design", "simulate", "failures"] as const)
+      expect(TOOLS_BY_STEP[s][0]).toBe("lesson");
+  });
+
+  it("is asked for from the current step when it has it, else from Design", () => {
+    expect(stepForTab("lesson", "failures")).toBe("failures");
+    expect(stepForTab("lesson", "evaluate")).toBe("design");
+    expect(stepForTab("lesson", "problem")).toBe("design");
+  });
+
+  it("is never offered in an interview: the lesson would hand the candidate the answer", () => {
+    for (let phase = 0; phase < 6; phase++) expect(interviewTools(phase)).not.toContain("lesson");
   });
 });

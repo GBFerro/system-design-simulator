@@ -60,6 +60,13 @@ import { useInterviewStore } from "@/store/interviewStore";
 import { InterviewPhasePanel } from "@/components/interview/InterviewPhasePanel";
 import dynamic from "next/dynamic";
 import { TOOLS_BY_STEP, interviewTools, type RightTab } from "@/lib/steps";
+import { useLessonSession } from "./useLessonSession";
+
+// The Lesson tab (redesign phase 2): its panel, the lesson data and the measuring load on demand.
+const LessonPanel = dynamic(() => import("./LessonPanel").then((m) => m.LessonPanel), {
+  ssr: false,
+  loading: () => <p className="text-[11px] text-zinc-400">Loading…</p>,
+});
 
 // The Flow tab (request-flow): the panel, its diagram and the trace load on demand.
 const FlowPanel = dynamic(() => import("./FlowPanel").then((m) => m.FlowPanel), {
@@ -110,6 +117,8 @@ function RightTabs({
   const activeFaults = useChaosStore((s) => s.faults.filter((f) => f.active).length);
   // Info findings (over-provisioning, the score's notes) don't count toward the badge.
   const findings = useAdvisorStore((s) => s.findings.filter((f) => f.severity !== "info").length);
+  // The lesson's step and ticks live here, so a switch to another tab keeps them (never persisted).
+  const lessonSession = useLessonSession(useAppStore((s) => s.selectedProblemId));
 
   return (
     <Tabs
@@ -119,6 +128,15 @@ function RightTabs({
     >
       <div className="mx-2 mt-2 shrink-0 overflow-x-auto">
         <TabsList className="h-8 w-max bg-zinc-800">
+          {show("lesson") && (
+            <TabsTrigger
+              style={{ order: tools.indexOf("lesson") }}
+              value="lesson"
+              className={TAB_TRIGGER}
+            >
+              Lesson
+            </TabsTrigger>
+          )}
           {show("properties") && (
             <TabsTrigger
               style={{ order: tools.indexOf("properties") }}
@@ -221,6 +239,16 @@ function RightTabs({
           )}
         </TabsList>
       </div>
+
+      {show("lesson") && (
+        <TabsContent value="lesson" className="mt-0 flex-1 overflow-hidden min-h-0">
+          <ScrollArea className="h-full">
+            <div className={TAB_BODY}>
+              <LessonPanel session={lessonSession} />
+            </div>
+          </ScrollArea>
+        </TabsContent>
+      )}
 
       {show("properties") && (
         <TabsContent value="properties" className="mt-0 flex-1 overflow-hidden min-h-0">
