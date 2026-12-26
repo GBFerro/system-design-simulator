@@ -135,8 +135,11 @@ class="dark">`. Token values are exact hex, compared case-insensitively after `g
    the WCAG 2.x formula in both themes (light 14.2 and 5.3; dark 10.5 and 4.8).
 7. Notes behave as today. A double-click (a tap on a selected note with a coarse pointer) opens
    the editor. Typing and then blurring commits one change. Escape reverts it. The resizer keeps
-   its 140 × 48 minimum. A note made with "Add Note" measures 272 × 48 (`TEXT_NODE_SIZE`). The
-   existing note tests (`redesign.spec.ts:1157` among them) pass.
+   its 140 × 48 minimum. A note made with "Add Note" is sized by its content, so its width follows
+   the font (258 px on Linux CI, 270 px on Windows): it is at least 140 px wide, within 40 px of
+   `TEXT_NODE_SIZE`'s 272, and 48 px tall (±1). The existing note tests
+   (`redesign.spec.ts:1157` among them) pass. (Amended in slice 2 by the user's decision; the
+   text first read "measures 272 × 48", a Windows measurement.)
 8. On a read-only tab, a double-click on a note, a tap on a selected note, or a `textnode:edit`
    event for its id opens no `textarea`, and the note's resize handles are not rendered. The
    note's text is unchanged afterwards.

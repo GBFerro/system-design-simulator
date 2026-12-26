@@ -41,6 +41,8 @@ interface AppState {
   toast: ToastData | null;
   /** Whether the canvas minimap is rendered. Session-only: not persisted (slice 3, criterion 27). */
   minimapVisible: boolean;
+  /** Whether the trace card is open over the canvas. Session-only: not persisted (redesign phase 2, criterion 10). */
+  traceVisible: boolean;
   /**
    * What the live region says last (slice 4, criterion 29: "Added App Server"). `n` makes a repeat
    * of the same text a new announcement. Session-only: not persisted.
@@ -49,6 +51,7 @@ interface AppState {
 
   announce: (text: string) => void;
   toggleMinimap: () => void;
+  toggleTrace: () => void;
   setSelectedProblem: (id: string) => void;
   setTheme: (theme: Theme) => void;
   toggleTheme: () => void;
@@ -94,10 +97,12 @@ export const useAppStore = create<AppState>()(
       currency: "USD",
       toast: null,
       minimapVisible: false,
+      traceVisible: false,
       announcement: null,
 
       announce: (text) => set((s) => ({ announcement: { text, n: (s.announcement?.n ?? 0) + 1 } })),
       toggleMinimap: () => set((s) => ({ minimapVisible: !s.minimapVisible })),
+      toggleTrace: () => set((s) => ({ traceVisible: !s.traceVisible })),
       setSelectedProblem: (id) => set({ selectedProblemId: id }),
       setTheme: (theme) => {
         applyThemeClass(theme);

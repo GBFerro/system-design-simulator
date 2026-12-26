@@ -54,3 +54,27 @@ describe("the minimap flag of the app store", () => {
     ]);
   });
 });
+
+// Redesign phase 2, slice 2, criterion 10: the trace card is closed on a fresh load, a toggle
+// opens it, and (like the minimap flag) it is session-only: no STORE_VERSION change.
+describe("the trace card flag of the app store", () => {
+  it("starts closed and toggles open and back closed", () => {
+    expect(useAppStore.getState().traceVisible).toBe(false);
+    useAppStore.getState().toggleTrace();
+    expect(useAppStore.getState().traceVisible).toBe(true);
+    useAppStore.getState().toggleTrace();
+    expect(useAppStore.getState().traceVisible).toBe(false);
+  });
+
+  it("is not persisted, and the persisted keys are unchanged", () => {
+    useAppStore.getState().toggleTrace();
+    const kept = useAppStore.persist.getOptions().partialize?.(useAppStore.getState());
+    useAppStore.getState().toggleTrace();
+    expect(Object.keys(kept as object).sort()).toEqual([
+      "currency",
+      "selectedProblemId",
+      "step",
+      "theme",
+    ]);
+  });
+});

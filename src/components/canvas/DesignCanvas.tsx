@@ -24,6 +24,8 @@ import { useAppStore } from "@/store/appStore";
 import "@xyflow/react/dist/style.css";
 import { nodeTypes } from "./nodes/nodeTypes";
 import { ChaosTimeline } from "./ChaosTimeline";
+import { TRACE_CARD_ID, TraceCard } from "./TraceCard";
+import { useIsMobile } from "@/hooks/useBreakpoint";
 import { edgeTypes } from "./edges/edgeTypes";
 import { isReturnEdge, isValidHandlePair } from "@/domain/graph/returns";
 import { markEdgeConnected, prefersReducedMotion } from "@/store/motionStore";
@@ -177,6 +179,9 @@ export function DesignCanvas({
   const isReadOnly = useIsActiveTabReadOnly();
   const minimapVisible = useAppStore((s) => s.minimapVisible);
   const toggleMinimap = useAppStore((s) => s.toggleMinimap);
+  const traceVisible = useAppStore((s) => s.traceVisible);
+  const toggleTrace = useAppStore((s) => s.toggleTrace);
+  const isMobile = useIsMobile();
   const penMode = usePenStore((s) => s.mode);
   const penActive = penMode !== "off";
 
@@ -409,8 +414,12 @@ export function DesignCanvas({
               <Maximize />
             </ControlButton>
           </Controls>
-          {/* Next to the zoom controls (bottom-left): the timeline starts to its right. */}
-          <Panel position="bottom-left" className="!ml-[52px] hidden md:block">
+          {/* Next to the zoom controls (bottom-left): the timeline starts to its right. The two
+              toggles stack, so the group stays under the timeline's left edge. */}
+          <Panel
+            position="bottom-left"
+            className="!ml-[52px] hidden flex-col items-start gap-1 md:flex"
+          >
             <button
               type="button"
               onClick={toggleMinimap}
@@ -419,6 +428,18 @@ export function DesignCanvas({
             >
               {minimapVisible ? "Hide minimap" : "Show minimap"}
             </button>
+            {!isMobile && (
+              <button
+                type="button"
+                onClick={toggleTrace}
+                data-testid="trace-toggle"
+                aria-expanded={traceVisible}
+                aria-controls={TRACE_CARD_ID}
+                className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-400 shadow-sm hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                {traceVisible ? "Hide trace" : "Show trace"}
+              </button>
+            )}
           </Panel>
           {minimapVisible && (
             <MiniMap
@@ -437,6 +458,7 @@ export function DesignCanvas({
         <PenOverlay />
         <PenToolbar />
         <ChaosTimeline />
+        <TraceCard />
         {menu && <CanvasContextMenu menu={menu} onClose={closeMenu} />}
 
         {/* Read-only hint for reference tabs: centered at the top of what the cards leave */}

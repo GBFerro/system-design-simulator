@@ -1,8 +1,14 @@
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, ReactNode, Ref } from "react";
 
 interface StageCardProps {
   /** `data-testid` of the card (`stage-topbar`, `stage-rail`, `stage-panel`, `stage-palette`). */
   testId: string;
+  /** The card's element id, for a button's `aria-controls` (the trace card). */
+  id?: string;
+  /** The card's element, for a caller that writes on it or measures it (the trace card). */
+  ref?: Ref<HTMLDivElement>;
+  /** Starting values of the caller's own `data-*` attributes (the trace card's counters). */
+  dataAttrs?: Record<`data-${string}`, string>;
   /** Shown or not: a closed card is `display: none` and inert; it never changes any other box. */
   open?: boolean;
   className?: string;
@@ -22,6 +28,9 @@ interface StageCardProps {
  */
 export function StageCard({
   testId,
+  id,
+  ref,
+  dataAttrs,
   open = true,
   className = "",
   style,
@@ -35,6 +44,9 @@ export function StageCard({
   if (flat) return <div className="contents">{children}</div>;
   return (
     <div
+      id={id}
+      ref={ref}
+      {...dataAttrs}
       data-testid={testId}
       data-stage-card=""
       role={role}
