@@ -10,12 +10,15 @@ import {
   type GraphDiff,
   type QuickFix,
   type Severity,
+  type StaleReads,
 } from "@/advisor/types";
 import { getProblemById } from "@/data/problems";
+import { getFaultType } from "@/engine/faults/catalog";
 import { topologySignature } from "@/lib/topology";
-import type { NodeRuntimeMetrics, TickSnapshot } from "@/engine/types";
+import type { FaultRecord, NodeRuntimeMetrics, TickSnapshot } from "@/engine/types";
 import { useAppStore } from "./appStore";
 import { useCanvasStore, type ComponentNodeData } from "./canvasStore";
+import { useChaosStore } from "./chaosStore";
 import { useRuntimeStore } from "./runtimeStore";
 import { useSimulationStore } from "./simulationStore";
 
@@ -154,7 +157,41 @@ export function recentTechLoad(
   return { writeLoad: meanOf(window, (m) => m.writeRps), limits };
 }
 
+/**
+ * The stale reads of the `recent` snapshots since each node's replica loss
+ * started. The rate counts a snapshot with no stale read (it has no field) as
+ * 0; the share is the mean of the snapshots that have one. Worked out with the
+ * context, so it follows the faults with the run paused.
+ */
+function recentStaleReads(
+  recent: readonly TickSnapshot[],
+  starts: Readonly<Record<string, number>>,
+): Record<string, StaleReads> {
+  const out: Record<string, StaleReads> = {};
+  for (const [id, startT] of Object.entries(starts)) {
+    // The snapshot at `startT` closed the tick before the fault.
+    const since = recent.filter((s) => s.t > startT);
+    const share = meanOf(since, (m) => m.staleReadShare)[id];
+    if (share === undefined) continue;
+    out[id] = { share, rps: meanOf(since, (m) => m.staleReadRps ?? 0)[id] };
+  }
+  return out;
+}
+
+/**
+ * When the newest active replica loss on each node started (`faults` is oldest
+ * first). A healed or expired fault is not `active`.
+ */
+function replicaLossStarts(faults: readonly FaultRecord[]): Record<string, number> {
+  return Object.fromEntries(
+    faults
+      .filter((f) => f.active && f.spec.type === "replica-loss")
+      .map((f) => [f.spec.target.id, f.startT]),
+  );
+}
+
 let load: Record<string, number> | undefined;
+let recent: TickSnapshot[] | undefined;
 let techLoad: ReturnType<typeof recentTechLoad>;
 let loadVersion = 0;
 
@@ -163,6 +200,7 @@ function readLoad(): void {
   const snapshots = history.toArray();
   load = recentLoad(snapshots, latest);
   techLoad = recentTechLoad(snapshots, latest);
+  recent = latest ? recentWindow(snapshots, latest) : undefined;
   loadVersion++;
 }
 
@@ -174,9 +212,13 @@ let scoreVersion = 0;
 
 function currentContext(nodes: readonly Node[], signature: string): AdvisorContext {
   const score = useSimulationStore.getState().scoreResult;
+  const starts = replicaLossStarts(useChaosStore.getState().faults);
+  const { label } = getFaultType("replica-loss")!;
   return {
     load,
     ...(techLoad ? { writeLoad: techLoad.writeLoad, limits: techLoad.limits } : {}),
+    staleReads: recent && recentStaleReads(recent, starts),
+    isolating: Object.fromEntries(Object.keys(starts).map((id) => [id, label])),
     readRatio: readRatioFor(nodes, getProblemById(useAppStore.getState().selectedProblemId)),
     score: score && scoredSignature === signature ? score : null,
   };
@@ -197,7 +239,8 @@ export function refreshAdvisor(): void {
   const problemId = useAppStore.getState().selectedProblemId;
   const scored =
     useSimulationStore.getState().scoreResult !== null && scoredSignature === signature;
-  const key = `${signature}\n${loadVersion}\n${problemId}\n${scored ? scoreVersion : "-"}`;
+  const faults = JSON.stringify(replicaLossStarts(useChaosStore.getState().faults));
+  const key = `${signature}\n${loadVersion}\n${problemId}\n${scored ? scoreVersion : "-"}\n${faults}`;
   if (key === lastKey) return;
   lastKey = key;
   const findings = computeFindings({ nodes, edges }, currentContext(nodes, signature));
@@ -299,6 +342,9 @@ useCanvasStore.subscribe((s, prev) => {
 useAppStore.subscribe((s, prev) => {
   if (s.selectedProblemId !== prev.selectedProblemId) refreshAdvisor();
 });
+// A heal clears its findings at once, even with the run paused (the key skips
+// a re-mirror of the same faults).
+useChaosStore.subscribe(refreshAdvisor);
 useSimulationStore.subscribe((s, prev) => {
   if (s.scoreResult === prev.scoreResult) return;
   const { nodes, edges } = useCanvasStore.getState();

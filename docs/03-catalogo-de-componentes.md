@@ -140,6 +140,21 @@ Cada novo componente entra em `components.ts`, ganha entrada na Concept Library 
 
 As referências continuam em `generic`.
 
+**Conjunto de réplicas (CAP).** Todo store de dados com tecnologia resolve dos params quantas cópias tem (`replicas`), quantas precisam estar em dia para atender uma leitura (`readQuorum`) ou uma escrita (`writeQuorum`) e se uma leitura pode vir de uma cópia atrasada (`eventualReads`), em `profile.ts`. É o que a falha **Replica loss** usa ([Spec 04](04-motor-de-simulacao.md)); o rótulo CP/AP não decide nada.
+
+| Store (tecnologia)  | `replicas`                     | `readQuorum`                                     | `writeQuorum` | `eventualReads`          |
+| ------------------- | ------------------------------ | ------------------------------------------------ | ------------- | ------------------------ |
+| Cassandra, ScyllaDB | `min(RF, instances)`           | pelo `consistencyLevel` (ONE 1, QUORUM, ALL RF)  | igual         | só com `ONE`             |
+| DynamoDB            | 3                              | 2 com leitura `strong`, senão 1                  | 2             | sem `strong`             |
+| MongoDB             | membros por shard (`m`)        | 1 com `secondaryPreferred`, senão maioria de `m` | maioria       | com `secondaryPreferred` |
+| SQL Database        | `instances`                    | 1                                                | 1             | não                      |
+| Read Replica (SQL)  | `instances`                    | 1                                                | 1             | sim                      |
+| Redis               | `instances`                    | 1                                                | 1             | sim                      |
+| OpenSearch          | `min(instances, 1 + replicas)` | 1                                                | 1             | sim                      |
+| S3                  | 3                              | 1                                                | 1             | não                      |
+
+No MongoDB, `secondaryPreferred` só vale se há secundários. Memcached e `generic` não têm conjunto de réplicas.
+
 ### Custom (CMP-04)
 
 O componente `custom` ganha um editor de schema simples: o usuário escolhe o `routing` e adiciona params de uma lista curta (capacidade, service time, instâncias, hit rate, error rate).

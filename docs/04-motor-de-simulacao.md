@@ -74,6 +74,15 @@ Com C fora (f = 1), D recebe todas as leituras de B. A falha da chamada ao cache
 
 A ordem das chamadas de um nó vem só de `domain/graph/callPlan.ts`: sem passo explícito, a i-ésima chamada fica no passo i + 1 (sequencial, como antes); com passos explícitos, as implícitas vão depois do maior. Uma `after_miss` roda pelo menos um passo depois da chamada ao cache (o plano corrige e avisa). No sampler, a latência de um nó é o próprio tempo mais a soma, passo a passo, da maior duração entre as chamadas do passo; uma chamada síncrona que falha encerra a requisição sem fazer os passos seguintes. Um design sem passos explícitos e sem `after_miss` dá resultados bit-idênticos aos do modelo anterior (`engine-golden.test.ts`).
 
+### Perda de réplicas (CAP)
+
+A falha **Replica loss** vale para um store com conjunto de réplicas ([Spec 03](03-catalogo-de-componentes.md), tabela por store) de 2 cópias ou mais, menos o SQL primário (que tem `db-primary-failure`). As cópias isoladas param de replicar, mas não morrem. A regra é a mesma no `analyze()` e no tick (`replicaEffect`, `engine/core/replica.ts`):
+
+- `lost = min(intensidade, replicas − 1)`; `survivors = replicas − lost`.
+- `survivors < writeQuorum`: as escritas são recusadas (erro). `survivors < readQuorum`: as leituras são recusadas.
+- Leitura atendida num store com `eventualReads`: a fração `lost / replicas` das leituras conta como velha (`staleReadRps`, `staleReadShare`). Com `replicationLagMs` = 0 a réplica está em dia e nada é velho.
+- A métrica conta leituras, não idade do dado.
+
 ## Fórmulas
 
 Utilização de um nó com c instâncias × concorrência e service rate μ por slot:

@@ -47,7 +47,6 @@ import { drainShares, entryShares, withEffects } from "./core/faultView";
 import {
   edgeWriteShare,
   kafkaLimit,
-  replicationLagOf,
   techMeanMs,
   techPathOf,
   techPercentileMs,
@@ -55,6 +54,7 @@ import {
   type ConsumerLimit,
   type TechFlowView,
 } from "./core/tech";
+import { replicationLagOf } from "./core/replica";
 import type { TickEffects } from "./faults/effects";
 import type {
   AnalyzedGraph,

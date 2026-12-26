@@ -16,6 +16,7 @@ import {
   lookupShareOf,
   paramNumber,
 } from "../core/routing";
+import { replicaEffect, replicationLagOf } from "../core/replica";
 import type { FaultCategory, FaultSpec, FaultTargetKind, FaultType, ModifierKind } from "./types";
 
 export interface IntensitySpec {
@@ -654,27 +655,33 @@ export const FAULT_CATALOG: readonly FaultTypeSpec[] = [
     build(spec, id, ctx) {
       const n = node(ctx, id)!;
       const set = n.tech!.replicaSet!;
-      // Copies go first, the primary last (a lost primary is `db-primary-failure`):
-      // the same graph and fault always leave the same survivors.
-      const lost = Math.min(Math.round(spec.intensity ?? 1), set.replicas - 1);
-      const survivors = set.replicas - lost;
-      // The quorums are replicas that must be up, not replicas one request
-      // contacts (a MongoDB w:1 write asks the primary alone).
+      // The engine's own rule, so the notes can't disagree with the numbers.
+      const { lost, survivors, refuseReads, refuseWrites, staleShare } = replicaEffect(
+        set,
+        spec.intensity ?? 1,
+        replicationLagOf(n),
+      );
+      // The quorums are replicas that must be in step, not replicas one request
+      // contacts (a MongoDB w:1 write asks the primary alone). A lost copy is
+      // cut off from replication, not dead: it can still answer a client.
       const notes = [
-        `${lost} of ${set.replicas} replicas isolated; ${survivors} still up. Replicas that must be up: ${set.readQuorum} for reads, ${set.writeQuorum} for writes.`,
+        `${lost} of ${set.replicas} replicas cut off from replication; ${survivors} still in step. Replicas that must be in step: ${set.readQuorum} for reads, ${set.writeQuorum} for writes.`,
       ];
-      if (survivors < set.readQuorum) {
-        notes.push("Reads are refused: not enough replicas are up.");
-      } else if (set.eventualReads) {
+      if (refuseReads) {
+        notes.push("Reads are refused: not enough replicas are in step.");
+      } else if (staleShare > 0) {
         notes.push(
-          `Reads are served; ${Math.round((lost / set.replicas) * 100)}% of them may come from a copy that missed the last write.`,
+          `Reads are served; ${Math.round(staleShare * 100)}% of them may come from a copy that missed the last write.`,
         );
+      } else if (set.eventualReads) {
+        // Eventual reads and nothing stale: the copies have no lag to miss a write by.
+        notes.push("Reads are served fresh: replication lag is 0.");
       } else {
-        notes.push("Reads are served fresh: enough replicas are up.");
+        notes.push("Reads are served fresh: enough replicas are in step.");
       }
       notes.push(
-        survivors < set.writeQuorum
-          ? "Writes are refused: not enough replicas are up."
+        refuseWrites
+          ? "Writes are refused: not enough replicas are in step."
           : "Writes go through.",
       );
       return {
