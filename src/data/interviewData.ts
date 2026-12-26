@@ -173,7 +173,7 @@ export const GENERIC_DRILL_QA: Record<FaultType, { question: string; answer: str
     question:
       "A data store loses some of its replicas. When do its reads fail, and when can they be stale?",
     answer:
-      "It depends on the quorum each request asks for. A request that needs R copies is refused while fewer than R survive, whatever the store's CAP label; a read that can be answered by fewer keeps working but may return data from a copy that missed the last write (lost ÷ replicas of the reads) until it catches up. Pick the consistency level per operation — quorum reads and writes (R + W > RF) for read-your-writes, ONE for availability when stale reads are acceptable — and keep the replication factor above the number of copies you plan to lose while still reaching those quorums.",
+      "It depends on how many replicas must be up to serve the request, which is not always how many it contacts: a MongoDB primary acknowledges a w:1 write alone, but it steps down once it can't see a majority of the members. A request that needs R replicas up is refused while fewer than R are, whatever the store's CAP label; a read that can be answered by fewer keeps working but may return data from a copy that missed the last write (lost ÷ replicas of the reads) until it catches up. Pick the consistency level per operation — quorum reads and writes (R + W > RF) for read-your-writes, ONE for availability when stale reads are acceptable — and keep the replication factor above the number of copies you plan to lose while still reaching those quorums.",
   },
 };
 

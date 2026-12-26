@@ -100,6 +100,7 @@ import {
   kafkaLimit,
   replicaEffect,
   replicationLagOf,
+  techPathOf,
   techPercentileMs,
   type ConsumerLimit,
   type TechClassView,
@@ -588,11 +589,13 @@ export class TickSimulator {
       }
 
       let flow: TickFlow;
-      if (node.tech?.classes || node.tech?.throttle) {
-        // A technology's classes, quota or hot partition (A.7).
-        state.tech ??= { technology: node.tech.technology, primaryBacklog: 0 };
+      const profile = techPathOf(node);
+      if (profile) {
+        // A technology's classes, quota or hot partition (A.7), or a replica
+        // set that lost a copy.
+        state.tech ??= { technology: profile.technology, primaryBacklog: 0 };
         const t = techTickFlow({
-          profile: node.tech,
+          profile,
           core: node,
           arriving,
           writeShare: ws,

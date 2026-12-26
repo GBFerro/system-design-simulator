@@ -658,21 +658,23 @@ export const FAULT_CATALOG: readonly FaultTypeSpec[] = [
       // the same graph and fault always leave the same survivors.
       const lost = Math.min(Math.round(spec.intensity ?? 1), set.replicas - 1);
       const survivors = set.replicas - lost;
+      // The quorums are replicas that must be up, not replicas one request
+      // contacts (a MongoDB w:1 write asks the primary alone).
       const notes = [
-        `${lost} of ${set.replicas} replicas isolated; ${survivors} survive, and a read needs ${set.readQuorum} while a write needs ${set.writeQuorum}.`,
+        `${lost} of ${set.replicas} replicas isolated; ${survivors} still up. Replicas that must be up: ${set.readQuorum} for reads, ${set.writeQuorum} for writes.`,
       ];
       if (survivors < set.readQuorum) {
-        notes.push("Reads are refused: the survivors can't reach the read quorum.");
+        notes.push("Reads are refused: not enough replicas are up.");
       } else if (set.eventualReads) {
         notes.push(
           `Reads are served; ${Math.round((lost / set.replicas) * 100)}% of them may come from a copy that missed the last write.`,
         );
       } else {
-        notes.push("Reads are served fresh: the survivors still reach the read quorum.");
+        notes.push("Reads are served fresh: enough replicas are up.");
       }
       notes.push(
         survivors < set.writeQuorum
-          ? "Writes are refused: the survivors can't reach the write quorum."
+          ? "Writes are refused: not enough replicas are up."
           : "Writes go through.",
       );
       return {

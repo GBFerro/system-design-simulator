@@ -67,7 +67,7 @@ export const SQL_TECHNOLOGIES: readonly Technology[] = [
     description:
       "General-purpose relational database: ACID transactions, rich SQL and indexes, one primary for every write.",
     consistency: SINGLE_PRIMARY,
-    cap: "cp",
+    cap: "none",
     billing: "instance",
     classes: r6gClasses(
       [
@@ -114,7 +114,7 @@ export const SQL_TECHNOLOGIES: readonly Technology[] = [
     description:
       "Widely used relational database (InnoDB): ACID transactions and fast point reads, one primary for every write.",
     consistency: SINGLE_PRIMARY,
-    cap: "cp",
+    cap: "none",
     billing: "instance",
     classes: r6gClasses(
       [

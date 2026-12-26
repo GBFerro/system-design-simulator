@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { THEMES } from "../theme-expected";
 import {
   MOD,
   center,
@@ -104,6 +105,66 @@ test("TEC-02/05/06: choosing a technology writes its numbers, shows their source
   await expect(capacity).toHaveValue(genericCapacity);
   await expect(instances).toHaveValue("3");
   await expect(picker.getByTestId("technology-source")).toHaveCount(0);
+});
+
+test("CAP: the picker labels a CP or AP technology, and shows no label for the others", async ({
+  page,
+}) => {
+  await open(page);
+  await addWithTechnology(page, "NoSQL Database", "cassandra");
+  const picker = page.getByTestId("technology-picker");
+  const cap = picker.getByTestId("technology-cap");
+  await expect(cap).toHaveText("CAP: AP");
+  await expect(cap).toHaveAttribute("data-cap", "ap");
+
+  // A soft 11 px line of the info box, like the consistency sentence above it, in both themes
+  const look = (line: Locator) =>
+    line.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { color: s.color, fontSize: s.fontSize };
+    });
+  for (const theme of THEMES) {
+    const isDark = () => page.evaluate(() => document.documentElement.classList.contains("dark"));
+    if ((await isDark()) !== (theme === "dark")) {
+      await page.getByRole("button", { name: "Toggle color theme" }).click();
+    }
+    await expect.poll(isDark).toBe(theme === "dark");
+    const soft = await page.evaluate(() => {
+      const probe = document.createElement("span");
+      probe.style.color = "var(--sf-soft)";
+      document.body.appendChild(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    });
+    await expect.poll(() => look(cap), theme).toEqual({ color: soft, fontSize: "11px" });
+    expect(await look(picker.getByTestId("technology-consistency")), theme).toEqual(
+      await look(cap),
+    );
+  }
+
+  await page.getByLabel("Technology", { exact: true }).selectOption("mongodb");
+  await expect(cap).toHaveText("CAP: CP");
+  await expect(cap).toHaveAttribute("data-cap", "cp");
+
+  // Generic is custom numbers, not a product: no label
+  await page.getByLabel("Technology", { exact: true }).selectOption("generic");
+  await expect(cap).toHaveCount(0);
+
+  await addWithTechnology(page, "Object Storage", "s3");
+  await expect(picker.getByTestId("technology-cap")).toHaveText("CAP: CP");
+
+  // Memcached is labelled "none": the info box shows, the CAP line does not
+  await addWithTechnology(page, "Cache / Redis", "memcached");
+  await expect(picker.getByTestId("technology-description")).toBeVisible();
+  await expect(cap).toHaveCount(0);
+
+  // A single-primary database too: its own text says CAP doesn't classify it
+  await addWithTechnology(page, "SQL Database", "postgres");
+  await expect(picker.getByTestId("technology-consistency")).toContainText(
+    "CAP doesn't classify a single-primary database",
+  );
+  await expect(cap).toHaveCount(0);
 });
 
 test("TEC-14: the instance class shows for a provisioned technology only, and scales capacity", async ({

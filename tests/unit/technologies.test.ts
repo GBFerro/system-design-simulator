@@ -35,7 +35,7 @@ import {
   technologiesOf,
 } from "@/domain/components/technologies";
 import type { Technology } from "@/domain/components/technologies";
-import { techProfileOf } from "@/domain/components/technologies/profile";
+import { techProfileOf, type TechReplicaSet } from "@/domain/components/technologies/profile";
 
 /* ---------- T1: lookups over a fixture list (TEC-10, TEC-12) ---------- */
 
@@ -1231,18 +1231,201 @@ describe("CAP label and the replica set of the quorum stores (CAP-01)", () => {
     ).toEqual({ replicas: 5, readQuorum: 5, writeQuorum: 5, eventualReads: false });
   });
 
-  it("generic has no profile, and no other mechanic carries a replica set in this slice", () => {
+  it("generic has no profile, and each data store carries the replica set its params imply (CAP-04/05/06)", () => {
     expect(profile({ technology: "generic" })).toBeUndefined();
-    for (const [id, params] of [
-      ["nosql-db", { technology: "dynamodb" }],
-      ["nosql-db", { technology: "mongodb" }],
-      ["sql-db", { technology: "postgres" }],
-      ["cache", { technology: "redis" }],
-      ["search", { technology: "opensearch" }],
-      ["object-storage", { technology: "s3" }],
-    ] as const) {
-      expect(techProfileOf(id, params)?.replicaSet, id).toBeUndefined();
+
+    // `replicas` = the copies of the set, `readQuorum`/`writeQuorum` = how many
+    // must be up to serve a read and a write, `eventualReads` = a read may come
+    // back stale.
+    const cases: [string, string, Params, TechReplicaSet | undefined][] = [
+      // DynamoDB: 3 replicas across AZs; only the leader serves writes and strong
+      // reads, and it needs a quorum (2) of the replication group.
+      [
+        "nosql-db",
+        "dynamodb, eventual",
+        { technology: "dynamodb" },
+        { replicas: 3, readQuorum: 1, writeQuorum: 2, eventualReads: true },
+      ],
+      [
+        "nosql-db",
+        "dynamodb, strong",
+        { technology: "dynamodb", readConsistency: "strong" },
+        { replicas: 3, readQuorum: 2, writeQuorum: 2, eventualReads: false },
+      ],
+      // MongoDB: members per shard; a primary needs ⌊m/2⌋ + 1 of them up, so
+      // every write does (w: 1 too) and so does a read from the primary.
+      [
+        "nosql-db",
+        "mongodb, secondaryPreferred + majority",
+        {
+          technology: "mongodb",
+          instances: 3,
+          shards: 1,
+          readPreference: "secondaryPreferred",
+          writeConcern: "majority",
+        },
+        { replicas: 3, readQuorum: 1, writeQuorum: 2, eventualReads: true },
+      ],
+      [
+        "nosql-db",
+        "mongodb, primary + majority",
+        {
+          technology: "mongodb",
+          instances: 3,
+          shards: 1,
+          readPreference: "primary",
+          writeConcern: "majority",
+        },
+        { replicas: 3, readQuorum: 2, writeQuorum: 2, eventualReads: false },
+      ],
+      [
+        "nosql-db",
+        "mongodb, secondaryPreferred + w:1",
+        {
+          technology: "mongodb",
+          instances: 3,
+          shards: 1,
+          readPreference: "secondaryPreferred",
+          writeConcern: "1",
+        },
+        { replicas: 3, readQuorum: 1, writeQuorum: 2, eventualReads: true },
+      ],
+      [
+        "nosql-db",
+        "mongodb, primary + w:1",
+        {
+          technology: "mongodb",
+          instances: 3,
+          shards: 1,
+          readPreference: "primary",
+          writeConcern: "1",
+        },
+        { replicas: 3, readQuorum: 2, writeQuorum: 2, eventualReads: false },
+      ],
+      [
+        "nosql-db",
+        "mongodb, n = 1",
+        { technology: "mongodb", instances: 1 },
+        { replicas: 1, readQuorum: 1, writeQuorum: 1, eventualReads: false },
+      ],
+      // Four members: a majority is three of them.
+      [
+        "nosql-db",
+        "mongodb, 4 members + majority",
+        { technology: "mongodb", instances: 4, shards: 1, writeConcern: "majority" },
+        { replicas: 4, readQuorum: 3, writeQuorum: 3, eventualReads: false },
+      ],
+      // Uneven shards: members per shard is the nearest whole number (2.5 → 3, 2.33 → 2).
+      [
+        "nosql-db",
+        "mongodb, 5 instances over 2 shards",
+        { technology: "mongodb", instances: 5, shards: 2, writeConcern: "majority" },
+        { replicas: 3, readQuorum: 2, writeQuorum: 2, eventualReads: false },
+      ],
+      [
+        "nosql-db",
+        "mongodb, 7 instances over 3 shards",
+        { technology: "mongodb", instances: 7, shards: 3, writeConcern: "majority" },
+        { replicas: 2, readQuorum: 2, writeQuorum: 2, eventualReads: false },
+      ],
+      // SQL: the primary is fresh; a read replica trails it (async replication).
+      [
+        "sql-db",
+        "sql-db",
+        { technology: "postgres", instances: 3 },
+        { replicas: 3, readQuorum: 1, writeQuorum: 1, eventualReads: false },
+      ],
+      [
+        "read-replica",
+        "read-replica",
+        { technology: "postgres", instances: 2 },
+        { replicas: 2, readQuorum: 1, writeQuorum: 1, eventualReads: true },
+      ],
+      // Redis replicas are asynchronous; Memcached has no replication at all.
+      [
+        "cache",
+        "redis",
+        { technology: "redis", instances: 2 },
+        { replicas: 2, readQuorum: 1, writeQuorum: 1, eventualReads: true },
+      ],
+      ["cache", "memcached", { technology: "memcached", instances: 2 }, undefined],
+      // OpenSearch: copies per shard = min(instances, 1 + replicas).
+      [
+        "search",
+        "opensearch, n = 3 replicas = 1",
+        { technology: "opensearch", instances: 3, replicas: 1 },
+        { replicas: 2, readQuorum: 1, writeQuorum: 1, eventualReads: true },
+      ],
+      [
+        "search",
+        "opensearch, n = 1 replicas = 1",
+        { technology: "opensearch", instances: 1, replicas: 1 },
+        { replicas: 1, readQuorum: 1, writeQuorum: 1, eventualReads: true },
+      ],
+      // `replicas` unset is 1, 0 is a primary alone, and it is capped at 10.
+      [
+        "search",
+        "opensearch, replicas unset",
+        { technology: "opensearch", instances: 3 },
+        { replicas: 2, readQuorum: 1, writeQuorum: 1, eventualReads: true },
+      ],
+      [
+        "search",
+        "opensearch, replicas = 0",
+        { technology: "opensearch", instances: 3, replicas: 0 },
+        { replicas: 1, readQuorum: 1, writeQuorum: 1, eventualReads: true },
+      ],
+      [
+        "search",
+        "opensearch, replicas = 12",
+        { technology: "opensearch", instances: 20, replicas: 12 },
+        { replicas: 11, readQuorum: 1, writeQuorum: 1, eventualReads: true },
+      ],
+      // S3 Standard stores each object across a minimum of three AZs.
+      [
+        "object-storage",
+        "s3",
+        { technology: "s3" },
+        { replicas: 3, readQuorum: 1, writeQuorum: 1, eventualReads: false },
+      ],
+    ];
+    for (const [id, label, params, expected] of cases) {
+      expect(techProfileOf(id, params)?.replicaSet, label).toEqual(expected);
     }
+  });
+
+  it("only data stores carry a replica set: no LB, gateway, queue, pub-sub or Memcached does", () => {
+    const withSet = new Set<string>();
+    for (const tech of TECHNOLOGIES) {
+      for (const componentId of tech.componentIds) {
+        const p = techProfileOf(componentId, techPreset(componentId, tech.id));
+        if (p?.replicaSet) withSet.add(tech.id);
+      }
+    }
+    expect([...withSet].sort()).toEqual([
+      "aurora-postgres",
+      "cassandra",
+      "dynamodb",
+      "mongodb",
+      "mysql",
+      "opensearch",
+      "postgres",
+      "redis",
+      "s3",
+      "scylladb",
+    ]);
+  });
+
+  it("S3: the three-AZ redundancy behind its replica set is stated and cited", () => {
+    const s3 = getTechnology("object-storage", "s3")!;
+    expect(s3.sources).toContainEqual({
+      title: "Data protection in Amazon S3 (AWS docs)",
+      url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/DataDurability.html",
+      year: 2026,
+    });
+    expect(s3.assumptions).toContain(
+      "S3 Standard redundantly stores objects across a minimum of three Availability Zones.",
+    );
   });
 
   it("cap labels: the data stores, the caches and the stateless edge, one each", () => {
@@ -1251,10 +1434,10 @@ describe("CAP label and the replica set of the quorum stores (CAP-01)", () => {
       ["nosql-db", "scylladb", "ap"],
       ["nosql-db", "dynamodb", "ap"],
       ["nosql-db", "mongodb", "cp"],
-      ["sql-db", "postgres", "cp"],
-      ["sql-db", "mysql", "cp"],
+      ["sql-db", "postgres", "none"],
+      ["sql-db", "mysql", "none"],
       ["sql-db", "aurora-postgres", "cp"],
-      ["read-replica", "postgres", "cp"],
+      ["read-replica", "postgres", "none"],
       ["cache", "redis", "ap"],
       ["cache", "memcached", "none"],
       ["search", "opensearch", "ap"],
@@ -1276,5 +1459,11 @@ describe("CAP label and the replica set of the quorum stores (CAP-01)", () => {
       expect(getTechnology(type, id)?.cap, `${type} ${id}`).toBe(cap);
     }
     for (const tech of TECHNOLOGIES) expect(["cp", "ap", "none"], tech.id).toContain(tech.cap);
+  });
+
+  it("a technology whose text says CAP doesn't classify it carries no CP or AP label", () => {
+    const unclassified = TECHNOLOGIES.filter((t) => /CAP doesn't classify/.test(t.consistency));
+    expect(unclassified.map((t) => t.id).sort()).toEqual(["mysql", "postgres"]);
+    for (const tech of unclassified) expect(tech.cap, tech.id).toBe("none");
   });
 });
