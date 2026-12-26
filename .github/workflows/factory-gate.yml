@@ -45,12 +45,16 @@ jobs:
       # E2E is the named check `e2e` in factory.config.sh, outside the receipt (too slow for every
       # push). It serves the production build the step above just made (CI=true makes
       # playwright.config.ts use `next start`).
+      # PAUSED by the owner on 2026-12-24 until the suite is reduced (docs/testing.md, "E2E"). To
+      # turn it back on, set the repository variable E2E_ENABLED to `true`.
       - name: Install Playwright system dependencies
+        if: vars.E2E_ENABLED == 'true'
         run: npx playwright install-deps chromium
       - name: E2E tests
+        if: vars.E2E_ENABLED == 'true'
         run: bash scripts/verify.sh e2e
       - name: Upload Playwright report
-        if: failure()
+        if: failure() && vars.E2E_ENABLED == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: playwright-report

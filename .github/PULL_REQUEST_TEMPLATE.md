@@ -24,10 +24,10 @@ tree, which must equal `git rev-parse HEAD^{tree}` of the pushed head. Example:
 ## Project checks
 
 <!-- Tick what applies; delete what does not. The receipt already covers lint, format, typecheck,
-unit tests, the build and the bundle budget; e2e runs in CI after it. -->
+unit tests, the build and the bundle budget. The e2e suite is paused (docs/testing.md, "E2E"). -->
 
 - [ ] If it closes a roadmap phase: `bundle-baseline.json` was updated (`node scripts/bundle-size.mjs --update`) and the growth is justified here
-- [ ] If it touched navigation, layout or handles: ran the whole e2e suite (`bash scripts/verify.sh e2e`), not only the specs of the area
+- [ ] While the e2e suite is paused: listed under Verification what only an e2e would prove
 - [ ] Verified the affected flow in the browser (desktop and, if UI, 375px mobile)
 - [ ] Any figures / real-world claims in content are accurate and sourced
 

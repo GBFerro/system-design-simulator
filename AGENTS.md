@@ -34,8 +34,8 @@ bash scripts/check-harness.sh     # drift: sensor wiring, links, placeholders, l
 
 Project commands live in `factory.config.sh`: run them through `verify.sh`. `bash scripts/verify.sh
 lint test` runs just those checks and writes no receipt: a subset certifies nothing. `npm run dev`
-starts the app on :3000. `bash scripts/verify.sh e2e` runs Playwright (minutes, outside the receipt,
-CI runs it): run the whole suite for a change to navigation, layout or handles. Details in
+starts the app on :3000. The Playwright e2e suite is paused by the owner: do not run it, and declare
+what only it would prove. Details in
 [docs/testing.md](docs/testing.md). `bash scripts/doctor.sh` checks the tools (bash >= 4.4 among them).
 
 ## Architecture and invariants
