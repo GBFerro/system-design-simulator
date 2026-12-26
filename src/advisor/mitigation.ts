@@ -7,13 +7,7 @@
  * same fault and graph give the same tips and fixes.
  */
 import type { Edge, Node } from "@xyflow/react";
-import {
-  getParamSpec,
-  instancesOf,
-  numParam,
-  PARAM,
-  resolvedParams,
-} from "@/domain/components/registry";
+import { getParamSpec, instancesOf, numParam, PARAM } from "@/domain/components/registry";
 import { technologyOf } from "@/domain/components/params";
 import { isAsyncEdge } from "@/domain/graph/edgeRules";
 import { requestsWithAsync } from "@/domain/graph/returns";
@@ -150,8 +144,7 @@ function replicaLossTips(target: CompNode | undefined): Mitigation[] {
     list.map(([key, text]) => tip("replica-loss", key, text));
   // A SQL read replica behaves the same whatever the database behind it.
   const sqlReplica = target?.data.componentId === "read-replica";
-  const technology =
-    target && technologyOf(target.data.componentId, resolvedParams(target.data))?.id;
+  const technology = target && technologyOf(target.data.componentId, target.data.params)?.id;
   switch (technology) {
     case "cassandra":
     case "scylladb":

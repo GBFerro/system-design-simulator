@@ -26,8 +26,14 @@ describe("replicaEffect", () => {
     expect(replicaEffect(eventual, undefined, undefined).lost).toBe(0);
   });
 
-  it("is never stale at lag 0, and is with a lag or an unknown one", () => {
+  it("rounds a fractional loss to the nearest copy", () => {
+    expect(replicaEffect(eventual, 1.4, undefined)).toMatchObject({ lost: 1, survivors: 2 });
+    expect(replicaEffect(eventual, 1.6, undefined)).toMatchObject({ lost: 2, survivors: 1 });
+  });
+
+  it("is never stale at lag 0 or below, and is with a lag or an unknown one", () => {
     expect(replicaEffect(eventual, 1, 0).staleShare).toBe(0);
+    expect(replicaEffect(eventual, 1, -1).staleShare).toBe(0);
     expect(replicaEffect(eventual, 1, 100).staleShare).toBe(1 / 3);
     expect(replicaEffect(eventual, 1, undefined).staleShare).toBe(1 / 3);
   });

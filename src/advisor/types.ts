@@ -69,7 +69,7 @@ export interface AdvisorContext {
    * engine sees (TEC-42).
    */
   limits?: Readonly<Record<string, EngineLimit>>;
-  /** Mean stale reads per node over the same window (nodes that had any). */
+  /** Mean stale reads since each node's replica loss, within that window (nodes that had any). */
   staleReads?: Readonly<Record<string, StaleReads>>;
   /** Label of the active fault isolating replicas, by target node id. */
   isolating?: Readonly<Record<string, string>>;

@@ -2,8 +2,10 @@
  * What the advisor store feeds the stale reads finding (CAP, criterion 10): the
  * window's mean from the run and the active faults from `chaosStore`.
  */
+import { compileGraph } from "@/domain/graph/compile";
 import { withReturns } from "@/domain/graph/returns";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FlowEngine } from "@/engine/engine";
 import type { FaultRecord } from "@/engine/faults/types";
 import type { GlobalRuntimeMetrics, NodeRuntimeMetrics, TickSnapshot } from "@/engine/types";
 import { advisorContext, useAdvisorStore } from "@/store/advisorStore";
@@ -108,10 +110,50 @@ describe("stale reads in the advisor store", () => {
     expect(stale()?.detail).toMatch(/^20 rps \(30% of reads\)/);
   });
 
-  it("averages only the snapshots that have stale reads, not the clean ones of the window", () => {
+  it("counts a tick with no stale read since the loss as 0 in the rate, not in the share", () => {
     setFaults([lossOn("store")]);
-    const clean = [1, 2, 3, 4].map((t) => snap(t, undefined));
-    live(...clean, snap(5, half));
+    const quiet = [1, 2, 3].map((t) => snap(t, undefined));
+    live(...quiet, snap(4, { rps: 30, share: 0.4 }), snap(5, { rps: 20, share: 0.6 }));
+    expect(stale()?.detail).toMatch(/^10 rps \(50% of reads\)/);
+  });
+
+  it("leaves out the snapshots up to the fault's start, the one at that instant included", () => {
+    setFaults([lossOn("store", { startT: 3 })]);
+    live(snap(1, undefined), snap(2, undefined), snap(3, { rps: 900, share: 0.9 }), snap(4, half));
+    expect(stale()?.detail).toMatch(/^40 rps \(50% of reads\)/);
+  });
+
+  it("says nothing while no snapshot since the start has stale reads", () => {
+    setFaults([lossOn("store", { startT: 1 })]);
+    live(snap(1, half), snap(2, undefined));
+    expect(stale()).toBeUndefined();
+    expect(advisorContext().staleReads).toEqual({});
+  });
+
+  it("a faulted node with no stale reads doesn't hide the next one's", () => {
+    setFaults([lossOn("idle"), lossOn("store", { id: "fault-2" })]);
+    live(snap(1, half));
+    expect(advisorContext().staleReads).toEqual({ store: half });
+  });
+
+  it("a re-injected fault doesn't average in the earlier one, with the run paused", () => {
+    const first = lossOn("store");
+    setFaults([first]);
+    live(snap(1, { rps: 90, share: 0.9 }), snap(2, { rps: 90, share: 0.9 }));
+    expect(stale()?.detail).toMatch(/^90 rps/);
+
+    // The heal and the new loss arrive in one mirror: same node, same label.
+    const healed = { ...first, active: false, endT: 2 };
+    setFaults([healed, lossOn("store", { id: "fault-2", startT: 2 })]);
+    expect(stale()).toBeUndefined();
+
+    live(snap(3, half));
+    expect(stale()?.detail).toMatch(/^40 rps \(50% of reads\)/);
+  });
+
+  it("with two active losses on a node, counts from the latest start", () => {
+    setFaults([lossOn("store"), lossOn("store", { id: "fault-2", startT: 2 })]);
+    live(snap(1, { rps: 900, share: 0.9 }), snap(3, half));
     expect(stale()?.detail).toMatch(/^40 rps \(50% of reads\)/);
   });
 
@@ -133,6 +175,39 @@ describe("stale reads in the advisor store", () => {
     const version = useAdvisorStore.getState().contextVersion;
     setFaults([lossOn("store", { notes: ["mirrored again"] })]);
     expect(useAdvisorStore.getState().contextVersion).toBe(version);
+  });
+
+  it("at low load, reports the engine's own mean rate over the ticks since the loss", () => {
+    const nodes = [
+      comp("client", "client"),
+      comp("store", "nosql-db", {
+        technology: "cassandra",
+        instances: 3,
+        consistencyLevel: "one",
+      }),
+    ];
+    const edges = withReturns([wire("client", "store")]);
+    useCanvasStore.setState({ nodes, edges });
+    const engine = new FlowEngine();
+    engine.load(compileGraph(nodes, edges), { seed: 7 });
+    engine.setTraffic({ kind: "constant", rps: 10 });
+    engine.step(40);
+    engine.inject({ type: "replica-loss", target: { kind: "node", id: "store" } });
+    engine.step(80);
+    setFaults(engine.faults);
+    live(...engine.history.toArray());
+
+    const startT = engine.faults[0].startT;
+    const since = engine.history.toArray().filter((s) => s.t > startT);
+    const rates = since.map((s) => s.nodes.store.staleReadRps ?? 0);
+    const truth = rates.reduce((a, b) => a + b, 0) / rates.length;
+    // Most ticks at this load complete no read: they are the point of the test.
+    expect(since).toHaveLength(80);
+    expect(rates.filter((r) => r === 0).length).toBeGreaterThan(20);
+    expect(truth).toBeGreaterThan(0);
+    const reported = advisorContext().staleReads!.store;
+    expect(reported.rps).toBeCloseTo(truth, 9);
+    expect(reported.share).toBeCloseTo(1 / 3, 9);
   });
 
   it("the finding goes with the run's metrics", () => {

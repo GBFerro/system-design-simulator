@@ -158,40 +158,40 @@ export function recentTechLoad(
 }
 
 /**
- * Over the same window as `recentLoad`, the mean stale reads of the nodes that
- * had any, taken over the snapshots that HAVE them: clean ones don't dilute it,
- * so the finding shows the fault's rate from its first second, like the panel.
+ * The stale reads of the `recent` snapshots since each node's replica loss
+ * started. The rate counts a tick that completed no stale read (it has no
+ * field) as 0; the share is the mean of the ticks that have one. Worked out
+ * with the context, so it follows the faults with the run paused.
  */
 function recentStaleReads(
-  history: readonly TickSnapshot[],
-  latest: TickSnapshot | null,
-): Record<string, StaleReads> | undefined {
-  if (!latest) return undefined;
-  const window = recentWindow(history, latest);
-  const share = meanOf(window, (m) => m.staleReadShare);
-  return Object.fromEntries(
-    Object.entries(meanOf(window, (m) => m.staleReadRps)).map(([id, rps]) => [
-      id,
-      { rps, share: share[id] },
-    ]),
-  );
+  recent: readonly TickSnapshot[],
+  starts: Readonly<Record<string, number>>,
+): Record<string, StaleReads> {
+  const out: Record<string, StaleReads> = {};
+  for (const [id, startT] of Object.entries(starts)) {
+    // The snapshot at `startT` closed the tick before the fault.
+    const since = recent.filter((s) => s.t > startT);
+    const share = meanOf(since, (m) => m.staleReadShare)[id];
+    if (share === undefined) continue;
+    out[id] = { share, rps: meanOf(since, (m) => m.staleReadRps ?? 0)[id] };
+  }
+  return out;
 }
 
 /**
- * The nodes whose replicas an active fault isolates, with the fault's label. A
- * healed or expired fault is not `active`.
+ * When the newest active replica loss on each node started (`faults` is oldest
+ * first). A healed or expired fault is not `active`.
  */
-function isolatedReplicas(faults: readonly FaultRecord[]): Record<string, string> {
-  const label = getFaultType("replica-loss")!.label;
+function replicaLossStarts(faults: readonly FaultRecord[]): Record<string, number> {
   return Object.fromEntries(
     faults
       .filter((f) => f.active && f.spec.type === "replica-loss")
-      .map((f) => [f.spec.target.id, label]),
+      .map((f) => [f.spec.target.id, f.startT]),
   );
 }
 
 let load: Record<string, number> | undefined;
-let staleReads: Record<string, StaleReads> | undefined;
+let recent: TickSnapshot[] | undefined;
 let techLoad: ReturnType<typeof recentTechLoad>;
 let loadVersion = 0;
 
@@ -200,7 +200,7 @@ function readLoad(): void {
   const snapshots = history.toArray();
   load = recentLoad(snapshots, latest);
   techLoad = recentTechLoad(snapshots, latest);
-  staleReads = recentStaleReads(snapshots, latest);
+  recent = latest ? recentWindow(snapshots, latest) : undefined;
   loadVersion++;
 }
 
@@ -212,11 +212,13 @@ let scoreVersion = 0;
 
 function currentContext(nodes: readonly Node[], signature: string): AdvisorContext {
   const score = useSimulationStore.getState().scoreResult;
+  const starts = replicaLossStarts(useChaosStore.getState().faults);
+  const { label } = getFaultType("replica-loss")!;
   return {
     load,
     ...(techLoad ? { writeLoad: techLoad.writeLoad, limits: techLoad.limits } : {}),
-    staleReads,
-    isolating: isolatedReplicas(useChaosStore.getState().faults),
+    staleReads: recent && recentStaleReads(recent, starts),
+    isolating: Object.fromEntries(Object.keys(starts).map((id) => [id, label])),
     readRatio: readRatioFor(nodes, getProblemById(useAppStore.getState().selectedProblemId)),
     score: score && scoredSignature === signature ? score : null,
   };
@@ -237,7 +239,7 @@ export function refreshAdvisor(): void {
   const problemId = useAppStore.getState().selectedProblemId;
   const scored =
     useSimulationStore.getState().scoreResult !== null && scoredSignature === signature;
-  const faults = JSON.stringify(isolatedReplicas(useChaosStore.getState().faults));
+  const faults = JSON.stringify(replicaLossStarts(useChaosStore.getState().faults));
   const key = `${signature}\n${loadVersion}\n${problemId}\n${scored ? scoreVersion : "-"}\n${faults}`;
   if (key === lastKey) return;
   lastKey = key;
