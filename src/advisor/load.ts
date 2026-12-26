@@ -161,7 +161,8 @@ export function loadFindings(view: DesignView, ctx: AdvisorContext): Finding[] {
         id: `stale:${node.id}`,
         severity: "warning",
         title: `${node.data.label} serves stale reads (${fault})`,
-        detail: `${rps(stale.rps)} rps (${pct(stale.share)} of reads) may miss the last write while ${fault} is active. Read with a quorum or from the primary where the store offers it, or accept stale reads for this data.`,
+        // A store with few reads would otherwise round to "0 rps".
+        detail: `${stale.rps < 1 ? "<1" : rps(stale.rps)} rps (${pct(stale.share)} of reads) may miss the last write while ${fault} is active. Read with a quorum or from the primary where the store offers it, or accept stale reads for this data.`,
         targetIds: [node.id],
         source: "metrics",
       });

@@ -38,6 +38,19 @@ describe("stale reads finding", () => {
     expect(f.fix).toBeUndefined();
   });
 
+  it.each([
+    [3.4, "3"],
+    [1234.5, "1.2k"],
+    [0.7, "<1"],
+    [1, "1"],
+  ])("prints a stale rate of %s as %s rps, and a third as 33.3%%", (value, shown) => {
+    const f = found(ctx({ staleReads: { store: { rps: value, share: 1 / 3 } } }));
+    expect(f.find((x) => x.id === "stale:store")!.detail).toBe(
+      `${shown} rps (33.3% of reads) may miss the last write while Replica loss is active. ` +
+        "Read with a quorum or from the primary where the store offers it, or accept stale reads for this data.",
+    );
+  });
+
   it("says nothing without stale reads or without an active fault on the node", () => {
     const without: Partial<AdvisorContext>[] = [
       { staleReads: undefined },

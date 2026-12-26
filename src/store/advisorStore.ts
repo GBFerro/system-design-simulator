@@ -159,9 +159,9 @@ export function recentTechLoad(
 
 /**
  * The stale reads of the `recent` snapshots since each node's replica loss
- * started. The rate counts a tick that completed no stale read (it has no
- * field) as 0; the share is the mean of the ticks that have one. Worked out
- * with the context, so it follows the faults with the run paused.
+ * started. The rate counts a snapshot with no stale read (it has no field) as
+ * 0; the share is the mean of the snapshots that have one. Worked out with the
+ * context, so it follows the faults with the run paused.
  */
 function recentStaleReads(
   recent: readonly TickSnapshot[],
