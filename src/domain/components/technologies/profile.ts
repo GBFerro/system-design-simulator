@@ -110,15 +110,17 @@ export interface PartitionThrottle {
 export type TechThrottle = QuotaThrottle | PartitionThrottle;
 
 /**
- * The copies of one store's data and what a read or a write must reach: the
- * CAP behavior of a node under a replica loss, resolved from its params.
+ * The copies of one store's data and how many must be up to serve a read or a
+ * write: the CAP behavior of a node under a replica loss, resolved from its
+ * params. Not always the copies one request contacts (a MongoDB w:1 write asks
+ * the primary alone, and there is a primary only while a majority is up).
  */
 export interface TechReplicaSet {
   /** Copies of the set (RF, instances, members per shard). */
   replicas: number;
-  /** Copies a consistent read must reach. */
+  /** Copies that must be up for a read to be served. */
   readQuorum: number;
-  /** Copies a write must reach. */
+  /** Copies that must be up for a write to be served. */
   writeQuorum: number;
   /** A read may return from a lagging copy even with the whole set up. */
   eventualReads: boolean;
@@ -288,7 +290,9 @@ export function techProfileOf(componentId: string, params: Params): TechProfile 
       const units = mechanics.perPartition ?? { readUnits: 3_000, writeUnits: 1_000 };
       const cost = mechanics.readUnitCost ?? { eventual: 0.5, strong: 1 };
       const strong = params[PARAM.readConsistency] === "strong";
-      // Three replicas across AZs with quorum writes; a strong read waits for two.
+      // Three replicas across AZs. Only the leader serves writes and strongly
+      // consistent reads, and the leader needs a quorum (2) of the replication
+      // group; any one replica serves an eventually consistent read.
       profile.replicaSet = {
         replicas: 3,
         readQuorum: strong ? 2 : 1,
@@ -320,13 +324,16 @@ export function techProfileOf(componentId: string, params: Params): TechProfile 
       // A shard without secondaries has nobody to replicate to.
       const majority = params[PARAM.writeConcern] === "majority" && secondaries > 0;
       const membersPerShard = n / shards;
-      // Members of the set per shard. The real majority is ⌊members/2⌋ + 1,
-      // which equals the spec's ⌈secondaries/2⌉ + 1 for members = secondaries + 1.
+      // Members of the set per shard. A primary that sees only a minority of
+      // them steps down, and without one the set takes no write (whatever the
+      // write concern, which only sets how long a write waits) and serves no
+      // `primary` read; a secondary still answers `secondaryPreferred`.
       const members = Math.max(1, Math.round(membersPerShard));
+      const electorate = Math.floor(members / 2) + 1;
       profile.replicaSet = {
         replicas: members,
-        readQuorum: 1,
-        writeQuorum: majority ? Math.floor(members / 2) + 1 : 1,
+        readQuorum: toSecondaries ? 1 : electorate,
+        writeQuorum: electorate,
         eventualReads: toSecondaries,
       };
       profile.classes = {

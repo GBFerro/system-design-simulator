@@ -118,7 +118,8 @@ export interface Technology {
   /**
    * CAP label for the UI only. The behavior under a replica loss comes from the
    * params (`TechReplicaSet`: read/write quorums and eventual reads), never
-   * from this label.
+   * from this label. "none" shows no label: CAP doesn't apply (no data held,
+   * a queue) or doesn't classify it (Memcached, a single-primary database).
    */
   cap?: "cp" | "ap" | "none";
   billing: "instance" | "managed";

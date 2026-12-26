@@ -971,7 +971,7 @@ describe("replica loss (CAP under a lost replica)", () => {
     expect(lost).toHaveLength(1);
     expect(lost[0]).toMatchObject({ targetIds: ["store"], value: 2, startT: 0 });
     expect(r.notes[0]).toMatch(/2 of 3 replicas isolated/);
-    expect(r.notes[0]).toMatch(/1 survive/);
+    expect(r.notes[0]).toMatch(/1 still up/);
 
     // An in-range intensity passes through unchanged: the clamp is not eager.
     const one = compileFault(replicaLoss(1), 0, { graph: g, readRatio: 0.9 });
@@ -979,7 +979,32 @@ describe("replica loss (CAP under a lost replica)", () => {
     if (!one.ok) return;
     expect(one.modifiers.find((m) => m.kind === "lostReplicas")?.value).toBe(1);
     expect(one.notes[0]).toMatch(/1 of 3 replicas isolated/);
-    expect(one.notes[0]).toMatch(/2 survive/);
+    expect(one.notes[0]).toMatch(/2 still up/);
+  });
+
+  it("the fault notes say how many replicas must be up: served stale, served fresh, refused", () => {
+    // The numbers are replicas that must be up, not replicas one request
+    // contacts (a MongoDB w:1 write or a DynamoDB strong read asks one node).
+    const notes = (graph: SimGraph, lost: number) => {
+      const r = compileFault(replicaLoss(lost), 0, { graph, readRatio: 0.9 });
+      return r.ok ? r.notes : [];
+    };
+    // Eventual DynamoDB: the two numbers differ, so they can't be swapped.
+    expect(notes(techStore("nosql-db", { technology: "dynamodb" }), 1)).toEqual([
+      "1 of 3 replicas isolated; 2 still up. Replicas that must be up: 1 for reads, 2 for writes.",
+      "Reads are served; 33% of them may come from a copy that missed the last write.",
+      "Writes go through.",
+    ]);
+    expect(notes(capStore("quorum"), 1)).toEqual([
+      "1 of 3 replicas isolated; 2 still up. Replicas that must be up: 2 for reads, 2 for writes.",
+      "Reads are served fresh: enough replicas are up.",
+      "Writes go through.",
+    ]);
+    expect(notes(capStore("quorum"), 2)).toEqual([
+      "2 of 3 replicas isolated; 1 still up. Replicas that must be up: 2 for reads, 2 for writes.",
+      "Reads are refused: not enough replicas are up.",
+      "Writes are refused: not enough replicas are up.",
+    ]);
   });
 
   it("ONE, RF 3, one replica lost: reads are served, stale, and no error above the baseline", () => {
@@ -1187,8 +1212,9 @@ describe("replica loss (CAP under a lost replica)", () => {
   });
 
   it("DynamoDB, 2 of 3 lost: eventual reads are served stale, strong ones are refused", () => {
-    // DynamoDB keeps 3 replicas and quorum writes; an eventually consistent
-    // read needs one copy, a strongly consistent read two.
+    // DynamoDB keeps 3 replicas per partition: any one of them serves an
+    // eventually consistent read, only the leader serves writes and strongly
+    // consistent reads, and the leader needs a quorum (2 of 3) of the group.
     const eventual = techStore("nosql-db", { technology: "dynamodb" }, { kind: "reads" });
     const base = steadyNode(analyze(eventual, RPS), "store");
     expect(base.errorRate).toBe(0);
@@ -1224,7 +1250,8 @@ describe("replica loss (CAP under a lost replica)", () => {
     expect(s.ok).toBe(true);
     if (!s.ok) return;
     const strongStore = steadyNode(s.steady, "store");
-    // A strong read needs two copies and only one survives: refused, not stale.
+    // Only the leader serves a strong read, and one replica of three is not a
+    // quorum to lead with: refused, not stale.
     expect(strongStore.errorRate).toBeGreaterThan(0);
     expect(strongStore.servedRps).toBe(0);
     expect(strongStore.staleReadRps ?? 0).toBe(0);
@@ -1244,7 +1271,8 @@ describe("replica loss (CAP under a lost replica)", () => {
       if (!r.ok) continue;
       const store = steadyNode(r.steady, "store");
       expect(store.writeRps, readConsistency).toBeCloseTo(store.offeredRps, 6);
-      // A write needs two of three copies; one survivor cannot reach it.
+      // Only the leader serves writes, and it needs a quorum (2 of 3) of the
+      // replication group: one survivor is not enough.
       expect(store.errorRate, readConsistency).toBeGreaterThan(0);
       expect(store.servedRps, readConsistency).toBe(0);
       expect(store.staleReadRps ?? 0, readConsistency).toBe(0);
@@ -1252,54 +1280,70 @@ describe("replica loss (CAP under a lost replica)", () => {
   });
 
   it("MongoDB, one of three members lost: secondary reads go stale, primary reads do not", () => {
-    const secondary = techStore(
-      "nosql-db",
-      {
-        technology: "mongodb",
-        instances: 3,
-        shards: 1,
-        readPreference: "secondaryPreferred",
-        writeConcern: "majority",
-      },
-      { kind: "reads" },
-    );
-    const base = steadyNode(analyze(secondary, RPS), "store");
-    expect(base.errorRate).toBe(0);
-    const r = analyzeUnderFault(secondary, RPS, replicaLoss(1));
-    expect(r.ok).toBe(true);
-    if (!r.ok) return;
-    const store = steadyNode(r.steady, "store");
-    expect(store.servedRps).toBeGreaterThan(0);
-    expect(store.errorRate).toBe(0);
-    expect(store.staleReadRps).toBeCloseTo(store.servedRps * (1 / 3), 6);
-    expect(store.staleReadShare).toBeCloseTo(1 / 3, 9);
+    for (const writeConcern of ["majority", "1"] as const) {
+      const secondary = techStore(
+        "nosql-db",
+        {
+          technology: "mongodb",
+          instances: 3,
+          shards: 1,
+          readPreference: "secondaryPreferred",
+          writeConcern,
+        },
+        { kind: "reads" },
+      );
+      const base = steadyNode(analyze(secondary, RPS), "store");
+      expect(base.errorRate, writeConcern).toBe(0);
+      const r = analyzeUnderFault(secondary, RPS, replicaLoss(1));
+      expect(r.ok, writeConcern).toBe(true);
+      if (!r.ok) continue;
+      const store = steadyNode(r.steady, "store");
+      expect(store.servedRps, writeConcern).toBeGreaterThan(0);
+      expect(store.errorRate, writeConcern).toBe(0);
+      expect(store.staleReadRps, writeConcern).toBeCloseTo(store.servedRps * (1 / 3), 6);
+      expect(store.staleReadShare, writeConcern).toBeCloseTo(1 / 3, 9);
 
-    const primary = techStore(
-      "nosql-db",
-      {
-        technology: "mongodb",
-        instances: 3,
-        shards: 1,
-        readPreference: "primary",
-        writeConcern: "majority",
-      },
-      { kind: "reads" },
-    );
-    const p = analyzeUnderFault(primary, RPS, replicaLoss(1));
-    expect(p.ok).toBe(true);
-    if (!p.ok) return;
-    const primaryStore = steadyNode(p.steady, "store");
-    expect(primaryStore.servedRps).toBeGreaterThan(0);
-    expect(primaryStore.errorRate).toBe(0);
-    // The primary serves the read: fresh even with a secondary gone.
-    expect(primaryStore.staleReadRps ?? 0).toBe(0);
+      const primary = techStore(
+        "nosql-db",
+        {
+          technology: "mongodb",
+          instances: 3,
+          shards: 1,
+          readPreference: "primary",
+          writeConcern,
+        },
+        { kind: "reads" },
+      );
+      const p = analyzeUnderFault(primary, RPS, replicaLoss(1));
+      expect(p.ok, writeConcern).toBe(true);
+      if (!p.ok) continue;
+      const primaryStore = steadyNode(p.steady, "store");
+      expect(primaryStore.servedRps, writeConcern).toBeGreaterThan(0);
+      expect(primaryStore.errorRate, writeConcern).toBe(0);
+      // The primary serves the read: fresh even with a secondary gone.
+      expect(primaryStore.staleReadRps ?? 0, writeConcern).toBe(0);
+    }
   });
 
-  it("MongoDB, two of three members lost on a write-only graph: majority refuses, w:1 serves", () => {
-    for (const [writeConcern, refused] of [
-      ["majority", true],
-      ["1", false],
-    ] as const) {
+  it("MongoDB, one of three members lost: writes go through for both write concerns", () => {
+    for (const writeConcern of ["majority", "1"] as const) {
+      const g = techStore(
+        "nosql-db",
+        { technology: "mongodb", instances: 3, shards: 1, writeConcern },
+        { kind: "writes" },
+      );
+      const r = analyzeUnderFault(g, RPS, replicaLoss(1));
+      expect(r.ok, writeConcern).toBe(true);
+      if (!r.ok) continue;
+      const store = steadyNode(r.steady, "store");
+      // Two of three members still make a majority: the primary stays.
+      expect(store.errorRate, writeConcern).toBe(0);
+      expect(store.servedRps, writeConcern).toBeGreaterThan(0);
+    }
+  });
+
+  it("MongoDB, two of three members lost: the primary steps down, so no write goes through", () => {
+    for (const writeConcern of ["majority", "1"] as const) {
       const g = techStore(
         "nosql-db",
         { technology: "mongodb", instances: 3, shards: 1, writeConcern },
@@ -1312,15 +1356,39 @@ describe("replica loss (CAP under a lost replica)", () => {
       if (!r.ok) continue;
       const store = steadyNode(r.steady, "store");
       expect(store.writeRps, writeConcern).toBeCloseTo(store.offeredRps, 6);
-      if (refused) {
-        // A majority write needs two of three members; one survivor can't.
-        expect(store.errorRate, writeConcern).toBeGreaterThan(0);
-        expect(store.servedRps, writeConcern).toBe(0);
-      } else {
-        // w:1 needs the primary only, and the primary is the last copy lost.
-        expect(store.errorRate, writeConcern).toBe(0);
-        expect(store.servedRps, writeConcern).toBeGreaterThan(0);
-      }
+      // A primary that sees one of three members is in the minority: whatever
+      // the write concern, there is no primary to take the write.
+      expect(store.droppedRps, writeConcern).toBeCloseTo(store.offeredRps, 6);
+      expect(store.servedRps, writeConcern).toBe(0);
+    }
+  });
+
+  it("MongoDB, two of three members lost: primary reads are refused, secondary reads stay stale", () => {
+    for (const writeConcern of ["majority", "1"] as const) {
+      const reads = (readPreference: "primary" | "secondaryPreferred") =>
+        techStore(
+          "nosql-db",
+          { technology: "mongodb", instances: 3, shards: 1, readPreference, writeConcern },
+          { kind: "reads" },
+        );
+
+      const p = analyzeUnderFault(reads("primary"), RPS, replicaLoss(2));
+      expect(p.ok, writeConcern).toBe(true);
+      if (!p.ok) continue;
+      const primary = steadyNode(p.steady, "store");
+      expect(primary.writeRps, writeConcern).toBe(0);
+      expect(primary.droppedRps, writeConcern).toBeCloseTo(primary.offeredRps, 6);
+      expect(primary.servedRps, writeConcern).toBe(0);
+      expect(primary.staleReadRps ?? 0, writeConcern).toBe(0);
+
+      const s = analyzeUnderFault(reads("secondaryPreferred"), RPS, replicaLoss(2));
+      expect(s.ok, writeConcern).toBe(true);
+      if (!s.ok) continue;
+      const secondary = steadyNode(s.steady, "store");
+      expect(secondary.errorRate, writeConcern).toBe(0);
+      expect(secondary.servedRps, writeConcern).toBeGreaterThan(0);
+      expect(secondary.staleReadRps, writeConcern).toBeCloseTo(secondary.servedRps * (2 / 3), 6);
+      expect(secondary.staleReadShare, writeConcern).toBeCloseTo(2 / 3, 9);
     }
   });
 
@@ -1455,6 +1523,30 @@ describe("replica loss (CAP under a lost replica)", () => {
         label,
       ).toBeGreaterThan(0);
     }
+  });
+
+  it("a read replica in sync (lag 0) is never stale in the live tick either, as in analyze", () => {
+    const g = techStore(
+      "read-replica",
+      { technology: "postgres", instances: 2, replicationLagMs: 0 },
+      { kind: "reads" },
+    );
+    const steady = analyzeUnderFault(g, RPS, replicaLoss(1));
+    expect(steady.ok).toBe(true);
+    if (!steady.ok) return;
+    const store = steadyNode(steady.steady, "store");
+    expect(store.servedRps).toBeGreaterThan(0);
+    expect(store.staleReadRps).toBeUndefined();
+
+    const engine = new FlowEngine({ tickSamples: 100 });
+    engine.load(g);
+    engine.setTraffic({ kind: "constant", rps: RPS });
+    engine.inject(replicaLoss(1));
+    const during = run(engine, 2.5); // 50 ticks
+    expect(during).toHaveLength(50);
+    expect(mean(during, (s) => s.nodes.store.rpsOut)).toBeGreaterThan(0);
+    expect(during.every((s) => s.nodes.store.staleReadRps === undefined)).toBe(true);
+    expect(during.every((s) => s.nodes.store.staleReadShare === undefined)).toBe(true);
   });
 
   it("with no replica lost, a store with only a replica set reports exactly what it did without one", () => {

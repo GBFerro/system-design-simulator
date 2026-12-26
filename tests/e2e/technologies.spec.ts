@@ -158,6 +158,13 @@ test("CAP: the picker labels a CP or AP technology, and shows no label for the o
   await addWithTechnology(page, "Cache / Redis", "memcached");
   await expect(picker.getByTestId("technology-description")).toBeVisible();
   await expect(cap).toHaveCount(0);
+
+  // A single-primary database too: its own text says CAP doesn't classify it
+  await addWithTechnology(page, "SQL Database", "postgres");
+  await expect(picker.getByTestId("technology-consistency")).toContainText(
+    "CAP doesn't classify a single-primary database",
+  );
+  await expect(cap).toHaveCount(0);
 });
 
 test("TEC-14: the instance class shows for a provisioned technology only, and scales capacity", async ({

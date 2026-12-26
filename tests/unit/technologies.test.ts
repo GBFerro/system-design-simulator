@@ -1234,10 +1234,12 @@ describe("CAP label and the replica set of the quorum stores (CAP-01)", () => {
   it("generic has no profile, and each data store carries the replica set its params imply (CAP-04/05/06)", () => {
     expect(profile({ technology: "generic" })).toBeUndefined();
 
-    // `replicas` = the copies of the set, `readQuorum`/`writeQuorum` = what a
-    // read and a write must reach, `eventualReads` = a read may come back stale.
+    // `replicas` = the copies of the set, `readQuorum`/`writeQuorum` = how many
+    // must be up to serve a read and a write, `eventualReads` = a read may come
+    // back stale.
     const cases: [string, string, Params, TechReplicaSet | undefined][] = [
-      // DynamoDB: 3 replicas across AZs, quorum writes; a strong read waits for 2.
+      // DynamoDB: 3 replicas across AZs; only the leader serves writes and strong
+      // reads, and it needs a quorum (2) of the replication group.
       [
         "nosql-db",
         "dynamodb, eventual",
@@ -1250,7 +1252,8 @@ describe("CAP label and the replica set of the quorum stores (CAP-01)", () => {
         { technology: "dynamodb", readConsistency: "strong" },
         { replicas: 3, readQuorum: 2, writeQuorum: 2, eventualReads: false },
       ],
-      // MongoDB: members per shard; majority writes need ⌊m/2⌋ + 1 of them.
+      // MongoDB: members per shard; a primary needs ⌊m/2⌋ + 1 of them up, so
+      // every write does (w: 1 too) and so does a read from the primary.
       [
         "nosql-db",
         "mongodb, secondaryPreferred + majority",
@@ -1273,7 +1276,7 @@ describe("CAP label and the replica set of the quorum stores (CAP-01)", () => {
           readPreference: "primary",
           writeConcern: "majority",
         },
-        { replicas: 3, readQuorum: 1, writeQuorum: 2, eventualReads: false },
+        { replicas: 3, readQuorum: 2, writeQuorum: 2, eventualReads: false },
       ],
       [
         "nosql-db",
@@ -1285,7 +1288,19 @@ describe("CAP label and the replica set of the quorum stores (CAP-01)", () => {
           readPreference: "secondaryPreferred",
           writeConcern: "1",
         },
-        { replicas: 3, readQuorum: 1, writeQuorum: 1, eventualReads: true },
+        { replicas: 3, readQuorum: 1, writeQuorum: 2, eventualReads: true },
+      ],
+      [
+        "nosql-db",
+        "mongodb, primary + w:1",
+        {
+          technology: "mongodb",
+          instances: 3,
+          shards: 1,
+          readPreference: "primary",
+          writeConcern: "1",
+        },
+        { replicas: 3, readQuorum: 2, writeQuorum: 2, eventualReads: false },
       ],
       [
         "nosql-db",
@@ -1298,20 +1313,20 @@ describe("CAP label and the replica set of the quorum stores (CAP-01)", () => {
         "nosql-db",
         "mongodb, 4 members + majority",
         { technology: "mongodb", instances: 4, shards: 1, writeConcern: "majority" },
-        { replicas: 4, readQuorum: 1, writeQuorum: 3, eventualReads: false },
+        { replicas: 4, readQuorum: 3, writeQuorum: 3, eventualReads: false },
       ],
       // Uneven shards: members per shard is the nearest whole number (2.5 → 3, 2.33 → 2).
       [
         "nosql-db",
         "mongodb, 5 instances over 2 shards",
         { technology: "mongodb", instances: 5, shards: 2, writeConcern: "majority" },
-        { replicas: 3, readQuorum: 1, writeQuorum: 2, eventualReads: false },
+        { replicas: 3, readQuorum: 2, writeQuorum: 2, eventualReads: false },
       ],
       [
         "nosql-db",
         "mongodb, 7 instances over 3 shards",
         { technology: "mongodb", instances: 7, shards: 3, writeConcern: "majority" },
-        { replicas: 2, readQuorum: 1, writeQuorum: 2, eventualReads: false },
+        { replicas: 2, readQuorum: 2, writeQuorum: 2, eventualReads: false },
       ],
       // SQL: the primary is fresh; a read replica trails it (async replication).
       [
@@ -1419,10 +1434,10 @@ describe("CAP label and the replica set of the quorum stores (CAP-01)", () => {
       ["nosql-db", "scylladb", "ap"],
       ["nosql-db", "dynamodb", "ap"],
       ["nosql-db", "mongodb", "cp"],
-      ["sql-db", "postgres", "cp"],
-      ["sql-db", "mysql", "cp"],
+      ["sql-db", "postgres", "none"],
+      ["sql-db", "mysql", "none"],
       ["sql-db", "aurora-postgres", "cp"],
-      ["read-replica", "postgres", "cp"],
+      ["read-replica", "postgres", "none"],
       ["cache", "redis", "ap"],
       ["cache", "memcached", "none"],
       ["search", "opensearch", "ap"],
@@ -1444,5 +1459,11 @@ describe("CAP label and the replica set of the quorum stores (CAP-01)", () => {
       expect(getTechnology(type, id)?.cap, `${type} ${id}`).toBe(cap);
     }
     for (const tech of TECHNOLOGIES) expect(["cp", "ap", "none"], tech.id).toContain(tech.cap);
+  });
+
+  it("a technology whose text says CAP doesn't classify it carries no CP or AP label", () => {
+    const unclassified = TECHNOLOGIES.filter((t) => /CAP doesn't classify/.test(t.consistency));
+    expect(unclassified.map((t) => t.id).sort()).toEqual(["mysql", "postgres"]);
+    for (const tech of unclassified) expect(tech.cap, tech.id).toBe("none");
   });
 });
