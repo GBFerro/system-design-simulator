@@ -10,12 +10,15 @@ import {
   type GraphDiff,
   type QuickFix,
   type Severity,
+  type StaleReads,
 } from "@/advisor/types";
 import { getProblemById } from "@/data/problems";
+import { getFaultType } from "@/engine/faults/catalog";
 import { topologySignature } from "@/lib/topology";
-import type { NodeRuntimeMetrics, TickSnapshot } from "@/engine/types";
+import type { FaultRecord, NodeRuntimeMetrics, TickSnapshot } from "@/engine/types";
 import { useAppStore } from "./appStore";
 import { useCanvasStore, type ComponentNodeData } from "./canvasStore";
+import { useChaosStore } from "./chaosStore";
 import { useRuntimeStore } from "./runtimeStore";
 import { useSimulationStore } from "./simulationStore";
 
@@ -154,7 +157,37 @@ export function recentTechLoad(
   return { writeLoad: meanOf(window, (m) => m.writeRps), limits };
 }
 
+/** Over the same window as `recentLoad`, the mean stale reads of the nodes that had any. */
+function recentStaleReads(
+  history: readonly TickSnapshot[],
+  latest: TickSnapshot | null,
+): Record<string, StaleReads> | undefined {
+  if (!latest) return undefined;
+  const window = recentWindow(history, latest);
+  const share = meanOf(window, (m) => m.staleReadShare);
+  return Object.fromEntries(
+    Object.entries(meanOf(window, (m) => m.staleReadRps)).map(([id, rps]) => [
+      id,
+      { rps, share: share[id] },
+    ]),
+  );
+}
+
+/**
+ * The nodes whose replicas an active fault isolates, with the fault's label. A
+ * healed or expired fault is not `active`.
+ */
+function isolatedReplicas(faults: readonly FaultRecord[]): Record<string, string> {
+  const label = getFaultType("replica-loss")!.label;
+  return Object.fromEntries(
+    faults
+      .filter((f) => f.active && f.spec.type === "replica-loss")
+      .map((f) => [f.spec.target.id, label]),
+  );
+}
+
 let load: Record<string, number> | undefined;
+let staleReads: Record<string, StaleReads> | undefined;
 let techLoad: ReturnType<typeof recentTechLoad>;
 let loadVersion = 0;
 
@@ -163,6 +196,7 @@ function readLoad(): void {
   const snapshots = history.toArray();
   load = recentLoad(snapshots, latest);
   techLoad = recentTechLoad(snapshots, latest);
+  staleReads = recentStaleReads(snapshots, latest);
   loadVersion++;
 }
 
@@ -177,6 +211,8 @@ function currentContext(nodes: readonly Node[], signature: string): AdvisorConte
   return {
     load,
     ...(techLoad ? { writeLoad: techLoad.writeLoad, limits: techLoad.limits } : {}),
+    staleReads,
+    isolating: isolatedReplicas(useChaosStore.getState().faults),
     readRatio: readRatioFor(nodes, getProblemById(useAppStore.getState().selectedProblemId)),
     score: score && scoredSignature === signature ? score : null,
   };
@@ -197,7 +233,8 @@ export function refreshAdvisor(): void {
   const problemId = useAppStore.getState().selectedProblemId;
   const scored =
     useSimulationStore.getState().scoreResult !== null && scoredSignature === signature;
-  const key = `${signature}\n${loadVersion}\n${problemId}\n${scored ? scoreVersion : "-"}`;
+  const faults = JSON.stringify(isolatedReplicas(useChaosStore.getState().faults));
+  const key = `${signature}\n${loadVersion}\n${problemId}\n${scored ? scoreVersion : "-"}\n${faults}`;
   if (key === lastKey) return;
   lastKey = key;
   const findings = computeFindings({ nodes, edges }, currentContext(nodes, signature));
@@ -299,6 +336,9 @@ useCanvasStore.subscribe((s, prev) => {
 useAppStore.subscribe((s, prev) => {
   if (s.selectedProblemId !== prev.selectedProblemId) refreshAdvisor();
 });
+// A heal clears its findings at once, even with the run paused (the key skips
+// a re-mirror of the same faults).
+useChaosStore.subscribe(refreshAdvisor);
 useSimulationStore.subscribe((s, prev) => {
   if (s.scoreResult === prev.scoreResult) return;
   const { nodes, edges } = useCanvasStore.getState();

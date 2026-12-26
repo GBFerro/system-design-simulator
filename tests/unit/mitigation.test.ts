@@ -9,6 +9,7 @@ import {
 } from "@/advisor/mitigation";
 import type { AdvisorContext } from "@/advisor/types";
 import { edgeRuleOf } from "@/domain/graph/edgeRules";
+import { technologiesOf } from "@/domain/components/technologies";
 import { FlowEngine } from "@/engine/engine";
 import { edgeTargets, FAULT_CATALOG, nodeTargets } from "@/engine/faults/catalog";
 import type { FaultSpec } from "@/engine/faults/types";
@@ -201,5 +202,102 @@ describe("mitigations (CHS-06)", () => {
     // The link out of the breaker: a breaker in front already.
     expect(fixOf(again, "breaker", after)).toBeUndefined();
     expect(after.edges.find((e) => e.id === "e-a-pay")!.source).toBe(cb.id);
+  });
+});
+
+describe("replica loss tips follow the store's technology", () => {
+  const CASSANDRA = ["replication", "consistency", "repair"];
+  const SQL_FACTS = [/asynchronous/, /read-your-writes traffic to the primary/, /out of rotation/];
+  /** [componentId, technology, tip keys, a fact each store must be told] */
+  const STORES: [string, string, string[], RegExp[]][] = [
+    ["nosql-db", "cassandra", CASSANDRA, [/replication factor of 3/, /\bONE\b/, /anti-entropy/]],
+    ["nosql-db", "scylladb", CASSANDRA, [/replication factor of 3/, /\bONE\b/, /anti-entropy/]],
+    [
+      "nosql-db",
+      "dynamodb",
+      ["replication", "consistency"],
+      [
+        /three copies across zones/,
+        /ConsistentRead/,
+        /twice the read capacity/,
+        /global secondary/,
+      ],
+    ],
+    [
+      "nosql-db",
+      "mongodb",
+      ["replication", "consistency", "durability"],
+      [
+        /odd number of voting members/,
+        /steps down and writes stop/,
+        /Read from the primary/,
+        /secondaryPreferred/,
+        /w: "majority"/,
+      ],
+    ],
+    ["read-replica", "postgres", ["consistency", "repair"], SQL_FACTS],
+    ["read-replica", "mysql", ["consistency", "repair"], SQL_FACTS],
+    ["read-replica", "aurora-postgres", ["consistency", "repair"], SQL_FACTS],
+    [
+      "cache",
+      "redis",
+      ["consistency", "writes"],
+      [/read from the primary/, /TTL/, /min-replicas-to-write/],
+    ],
+    ["search", "opensearch", ["replication", "repair"], [/per shard/, /source of truth/]],
+    [
+      "object-storage",
+      "s3",
+      ["consistency"],
+      [/strongly consistent/, /three Availability Zones/, /no consistency setting/],
+    ],
+  ];
+  /** Settings of one store that must not be offered to another. */
+  const SETTINGS: [RegExp, string[]][] = [
+    [/[Rr]eplication factor|\bONE\b|anti-entropy|R \+ W|quorum/, ["cassandra", "scylladb"]],
+    [/ConsistentRead|secondary ind/, ["dynamodb"]],
+    [/secondaryPreferred|w: "majority"|voting member/, ["mongodb"]],
+    [/min-replicas-to-write|TTL/, ["redis"]],
+    [/shard/, ["opensearch"]],
+  ];
+  const fault: FaultSpec = { type: "replica-loss", target: { kind: "node", id: "s" } };
+  const graphOf = (componentId: string, technology: string): Graph => ({
+    nodes: [comp("s", componentId, { technology, instances: 3 })],
+    edges: [],
+  });
+
+  it("covers every technology the fault is offered for", () => {
+    const entry = FAULT_CATALOG.find((f) => f.type === "replica-loss")!;
+    const offered = ["nosql-db", "read-replica", "cache", "search", "object-storage", "sql-db"]
+      .flatMap((c) => technologiesOf(c).map((t) => [c, t.id]))
+      .filter(([c, t]) => {
+        const g = graphOf(c, t);
+        return nodeTargets(entry, compileV3(g.nodes, g.edges)).length > 0;
+      })
+      .map(([c, t]) => `${c}:${t}`);
+    expect(offered.sort()).toEqual(STORES.map(([c, t]) => `${c}:${t}`).sort());
+  });
+
+  it.each(STORES)("%s on %s: its own tips and no other store's settings", (c, t, keys, facts) => {
+    const tips = mitigationsFor(fault, graphOf(c, t), ctx);
+    expect(tips.map((m) => m.id)).toEqual(keys.map((k) => `replica-loss:${k}`));
+    const text = tips.map((m) => m.text).join(" ");
+    for (const fact of facts) expect(text).toMatch(fact);
+    for (const [setting, owners] of SETTINGS) {
+      if (!owners.includes(t)) expect(text).not.toMatch(setting);
+    }
+  });
+
+  it("a store without a technology, or a target that left the design, gets neutral tips", () => {
+    for (const g of [graphOf("nosql-db", "generic"), { nodes: [], edges: [] }]) {
+      const tips = mitigationsFor(fault, g, ctx);
+      expect(tips.map((m) => m.id)).toEqual([
+        "replica-loss:replication",
+        "replica-loss:consistency",
+      ]);
+      const text = tips.map((m) => m.text).join(" ");
+      expect(text).toMatch(/leaves enough to serve.*must see the last write/);
+      for (const [setting] of SETTINGS) expect(text).not.toMatch(setting);
+    }
   });
 });

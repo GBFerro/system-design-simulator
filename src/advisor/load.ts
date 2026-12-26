@@ -152,6 +152,20 @@ export function loadFindings(view: DesignView, ctx: AdvisorContext): Finding[] {
     const rpsIn = load[node.id] ?? 0;
     if (!(rpsIn > 0) || node.data.componentId === "client") continue;
     if (!view.scoring.reachable.has(node.id)) continue;
+    // Before the hot branch, which `continue`s: a saturated node gets both. The
+    // fault check drops it on heal, while the window still holds stale values.
+    const stale = ctx.staleReads?.[node.id];
+    const fault = ctx.isolating?.[node.id];
+    if (stale && stale.rps > 0 && fault) {
+      findings.push({
+        id: `stale:${node.id}`,
+        severity: "warning",
+        title: `${node.data.label} serves stale reads (${fault})`,
+        detail: `${rps(stale.rps)} rps (${pct(stale.share)} of reads) may miss the last write while ${fault} is active. Read with a quorum or from the primary where the store offers it, or accept stale reads for this data.`,
+        targetIds: [node.id],
+        source: "metrics",
+      });
+    }
     const n = instancesOf(node.data);
     const capacity = capacityPerInstanceOf(node.data);
     const { utilization: util, sizedInstances: target, tech } = nodeLoadLimit(node, rpsIn, ctx);

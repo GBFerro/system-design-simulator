@@ -7,7 +7,14 @@
  * same fault and graph give the same tips and fixes.
  */
 import type { Edge, Node } from "@xyflow/react";
-import { getParamSpec, instancesOf, numParam, PARAM } from "@/domain/components/registry";
+import {
+  getParamSpec,
+  instancesOf,
+  numParam,
+  PARAM,
+  resolvedParams,
+} from "@/domain/components/registry";
+import { technologyOf } from "@/domain/components/params";
 import { isAsyncEdge } from "@/domain/graph/edgeRules";
 import { requestsWithAsync } from "@/domain/graph/returns";
 import type { FaultSpec } from "@/engine/faults/types";
@@ -136,6 +143,85 @@ const tip = (type: string, key: string, text: string, fix?: QuickFix): Mitigatio
   text,
   ...(fix ? { fix } : {}),
 });
+
+/** Replica-loss tips by the store's technology: no store is told about a setting it lacks. */
+function replicaLossTips(target: CompNode | undefined): Mitigation[] {
+  const tips = (...list: [key: string, text: string][]) =>
+    list.map(([key, text]) => tip("replica-loss", key, text));
+  // A SQL read replica behaves the same whatever the database behind it.
+  const sqlReplica = target?.data.componentId === "read-replica";
+  const technology =
+    target && technologyOf(target.data.componentId, resolvedParams(target.data))?.id;
+  switch (technology) {
+    case "cassandra":
+    case "scylladb":
+      return tips(
+        [
+          "replication",
+          "Keep a replication factor of 3 spread over zones, so losing one copy still leaves the quorums the requests ask for (R + W > RF reads your own writes).",
+        ],
+        [
+          "consistency",
+          "Choose the consistency level per operation: quorum for read-your-writes, ONE when availability matters more than a possibly stale read.",
+        ],
+        [
+          "repair",
+          "Run anti-entropy repair and watch replication lag, so a copy that comes back catches up instead of serving old data.",
+        ],
+      );
+    case "dynamodb":
+      return tips(
+        ["replication", "AWS manages three copies across zones: their number isn't yours to set."],
+        [
+          "consistency",
+          "Use strongly consistent reads (ConsistentRead) where a read must return the latest write: they cost twice the read capacity of eventually consistent ones and aren't available on global secondary indexes.",
+        ],
+      );
+    case "mongodb":
+      return tips(
+        [
+          "replication",
+          "Run an odd number of voting members spread over zones, so losing one still leaves a majority. A primary that can't see a majority steps down and writes stop.",
+        ],
+        [
+          "consistency",
+          "Read from the primary when a read must see the last write, secondaryPreferred when availability matters more.",
+        ],
+        ["durability", 'w: "majority" keeps an acknowledged write through a failover.'],
+      );
+    case "redis":
+      return tips(
+        [
+          "consistency",
+          "Replication is asynchronous: read from the primary when a stale value matters, and bound staleness with a TTL.",
+        ],
+        [
+          "writes",
+          "min-replicas-to-write makes the primary refuse writes when too few replicas are in touch.",
+        ],
+      );
+    case "opensearch":
+      return tips(
+        ["replication", "Keep at least one replica per shard in another zone."],
+        ["repair", "Treat the index as a derived copy: re-index it from the source of truth."],
+      );
+    case "s3":
+      return tips([
+        "consistency",
+        "S3 is strongly consistent, and S3 Standard keeps objects in at least three Availability Zones: there is no consistency setting to tune.",
+      ]);
+  }
+  if (sqlReplica) {
+    return tips(
+      ["consistency", "Replication is asynchronous: send read-your-writes traffic to the primary."],
+      ["repair", "Watch replication lag and take a replica that falls behind out of rotation."],
+    );
+  }
+  return tips(
+    ["replication", "Spread the copies over zones, so losing one still leaves enough to serve."],
+    ["consistency", "Decide which reads must see the last write and which can accept older data."],
+  );
+}
 
 /** What limits the damage of `fault` on this design, most effective first. */
 export function mitigationsFor(
@@ -420,23 +506,7 @@ export function mitigationsFor(
     }
 
     case "replica-loss":
-      return [
-        tip(
-          t,
-          "replication",
-          "Keep a replication factor of 3 spread over zones, so losing one copy still leaves the quorums the requests ask for (R + W > RF reads your own writes).",
-        ),
-        tip(
-          t,
-          "consistency",
-          "Choose the consistency level per operation: quorum for read-your-writes, ONE when availability matters more than a possibly stale read.",
-        ),
-        tip(
-          t,
-          "repair",
-          "Run anti-entropy repair and watch replication lag, so a copy that comes back catches up instead of serving old data.",
-        ),
-      ];
+      return replicaLossTips(target);
 
     default: {
       const unhandled: never = t;
