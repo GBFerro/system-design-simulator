@@ -55,8 +55,10 @@ describe("stale reads in the advisor store", () => {
     vi.setSystemTime((clock += 3_600_000));
     useRuntimeStore.getState().clear();
     useChaosStore.getState().clear();
+    // The store's label differs from its id, so the two can't be swapped unnoticed.
+    const store = comp("store", "nosql-db");
     useCanvasStore.setState({
-      nodes: [comp("client", "client"), comp("store", "nosql-db")],
+      nodes: [comp("client", "client"), { ...store, data: { ...store.data, label: "Orders DB" } }],
       edges: withReturns([wire("client", "store")]),
       history: [],
       future: [],
@@ -73,7 +75,11 @@ describe("stale reads in the advisor store", () => {
   it("an active replica loss with stale reads gives the finding, with the fault's catalog label", () => {
     setFaults([lossOn("store")]);
     live(snap(1, half));
-    expect(stale()?.title).toBe("store serves stale reads (Replica loss)");
+    expect(stale()?.title).toBe("Orders DB serves stale reads (Replica loss)");
+    expect(stale()?.targetIds).toEqual(["store"]);
+    // The canvas badge is looked up by node id.
+    expect(useAdvisorStore.getState().byNode).toHaveProperty("store", "warning");
+    expect(useAdvisorStore.getState().byNode).not.toHaveProperty("Orders DB");
     expect(stale()?.detail).toMatch(/^40 rps \(50% of reads\)/);
     // What the mitigations read is the same context.
     expect(advisorContext().staleReads).toEqual({ store: half });
