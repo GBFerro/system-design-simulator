@@ -210,7 +210,7 @@ describe("replica loss tips follow the store's technology", () => {
   type Tips = Record<string, string>;
   const CASSANDRA: Tips = {
     replication:
-      "Keep a replication factor of 3 spread over zones, so losing one copy still leaves the quorums the requests ask for (R + W > RF reads your own writes).",
+      "Keep a replication factor of 3 spread over zones, so losing one copy still leaves a quorum (R + W > RF reads your own writes). ALL refuses requests until it is back.",
     consistency:
       "Choose the consistency level per operation: quorum for read-your-writes, ONE when availability matters more than a possibly stale read.",
     repair:

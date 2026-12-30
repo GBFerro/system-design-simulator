@@ -150,7 +150,7 @@ function replicaLossTips(target: CompNode | undefined): Mitigation[] {
       return tips(
         [
           "replication",
-          "Keep a replication factor of 3 spread over zones, so losing one copy still leaves the quorums the requests ask for (R + W > RF reads your own writes).",
+          "Keep a replication factor of 3 spread over zones, so losing one copy still leaves a quorum (R + W > RF reads your own writes). ALL refuses requests until it is back.",
         ],
         [
           "consistency",
