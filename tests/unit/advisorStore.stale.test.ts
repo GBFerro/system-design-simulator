@@ -142,6 +142,56 @@ describe("stale reads in the advisor store", () => {
     expect(advisorContext().staleReads).toEqual({ store: half });
   });
 
+  it("averages each node from its own fault's start, not another node's", () => {
+    setFaults([lossOn("store"), lossOn("sessions", { id: "fault-2", startT: 2 })]);
+    // Binary fractions, so the means are exact.
+    const both = (t: number, store: Stale, sessions: Stale): TickSnapshot => {
+      const s = snap(t, store);
+      return { ...s, nodes: { ...s.nodes, sessions: snap(t, sessions).nodes.store } };
+    };
+    live(
+      both(1, { rps: 10, share: 0.125 }, { rps: 900, share: 1 }),
+      both(2, { rps: 20, share: 0.25 }, { rps: 900, share: 1 }),
+      both(3, { rps: 30, share: 0.375 }, { rps: 50, share: 0.625 }),
+      both(4, { rps: 40, share: 0.5 }, { rps: 70, share: 0.875 }),
+    );
+    expect(advisorContext().staleReads).toEqual({
+      store: { rps: 25, share: 0.3125 },
+      sessions: { rps: 60, share: 0.75 },
+    });
+    expect(advisorContext().isolating).toEqual({
+      store: "Replica loss",
+      sessions: "Replica loss",
+    });
+  });
+
+  it("healing one of two faulted stores, with the run paused, clears only its finding", () => {
+    const store = comp("store", "nosql-db");
+    useCanvasStore.setState({
+      nodes: [comp("client", "client"), store, comp("sessions", "nosql-db")],
+      edges: withReturns([wire("client", "store"), wire("client", "sessions")]),
+    });
+    const faults = [lossOn("store"), lossOn("sessions", { id: "fault-2" })];
+    setFaults(faults);
+    const s = snap(1, half);
+    live({ ...s, nodes: { ...s.nodes, sessions: s.nodes.store } });
+    const findings = () =>
+      useAdvisorStore
+        .getState()
+        .findings.filter((f) => f.id.startsWith("stale:"))
+        .map((f) => f.id)
+        .sort();
+    expect(findings()).toEqual(["stale:sessions", "stale:store"]);
+
+    setFaults([faults[0], { ...faults[1], active: false, endT: 1 }]);
+    expect(findings()).toEqual(["stale:store"]);
+    // Back to both, so each heal is told apart from the same two faults.
+    setFaults(faults);
+    expect(findings()).toEqual(["stale:sessions", "stale:store"]);
+    setFaults([{ ...faults[0], active: false, endT: 1 }, faults[1]]);
+    expect(findings()).toEqual(["stale:sessions"]);
+  });
+
   it("a re-injected fault doesn't average in the earlier one, with the run paused", () => {
     const first = lossOn("store");
     setFaults([first]);
