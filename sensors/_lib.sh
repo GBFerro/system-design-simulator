@@ -7,6 +7,10 @@
 
 . "$(dirname "${BASH_SOURCE[0]}")/../scripts/lib.sh"
 
+# The checkout the session guards. FACTORY_ROOT comes from the hook's current directory, which
+# follows the session's `cd` and worktree entry; CLAUDE_PROJECT_DIR does not move.
+GUARDED_ROOT="${CLAUDE_PROJECT_DIR:-$FACTORY_ROOT}"
+
 FACTORY_PAYLOAD="$(cat)"
 
 # Pick a JSON parser that actually runs (on Windows `python3` can be a Store stub that fails).
@@ -82,8 +86,13 @@ canonical_path() {
   printf '%s' "$p"
 }
 
-# Exit 0 when the path is inside a git work tree and not ignored there (a file the repo owns
-# or would pick up). Prints nothing. $2 = directory relative paths are resolved from.
+# Exit 0 for an absolute path, Unix or Windows form.
+is_absolute() { case "$1" in /* | [A-Za-z]:*) return 0 ;; *) return 1 ;; esac; }
+
+# Exit 0 when the path is inside the guarded checkout ($GUARDED_ROOT) and not ignored there (a
+# file the repo owns or would pick up). Another work tree is not this checkout: a linked worktree
+# (an audit's throwaway copy) or another repository passes. Prints nothing.
+# $2 = directory relative paths are resolved from.
 repo_owned_path() {
   local abs dir top rel
   abs="$(canonical_path "$1" "${2:-$PWD}")"
@@ -91,6 +100,7 @@ repo_owned_path() {
   while [ -n "$dir" ] && [ ! -d "$dir" ]; do dir="${dir%/*}"; done
   top="$(git -C "${dir:-/}" rev-parse --show-toplevel 2>/dev/null)" || return 1
   top="$(canonical_path "$top")"
+  [ "$top" = "$(canonical_path "$GUARDED_ROOT")" ] || return 1
   case "$abs" in "$top"/*) rel="${abs#"$top"/}" ;; *) return 1 ;; esac
   case "$rel" in .git | .git/*) return 0 ;; esac
   git -C "$top" check-ignore -q --no-index -- "$rel" 2>/dev/null && return 1
@@ -107,8 +117,11 @@ block() {
 # commit messages and heredoc bodies never look like commands, and `cd`, wrappers (env, sudo,
 # bash -c, eval) and separators (; && || | & newlines, parentheses) are followed.
 
-SEP=$'\x1e' # separator token
-OP=$'\x1f'  # prefix of an operator token (a quoted ">" stays a word)
+SEP=$'\x1e'   # separator token
+OP=$'\x1f'    # prefix of an operator token (a quoted ">" stays a word)
+SUB_IN=$'\x1c'  # "(": a subshell starts; a `cd` inside it does not outlive it
+SUB_OUT=$'\x1d' # ")"
+FORK=$'\x1b'    # a lone "|" or "&": the command beside it runs in its own process
 
 # Tokenizes one line into TOKENS: words (quotes removed), "${OP}>" / "${OP}>>" / "${OP}<<" ...
 tokenize_line() {
@@ -152,6 +165,9 @@ tokenize_line() {
             if [ "${s:i+1:1}" = '-' ]; then TOKENS+=("${OP}<<-"); i=$((i + 1)); else TOKENS+=("${OP}<<"); fi ;;
           '>'*) TOKENS+=("${OP}>") ;;
           '<'*) TOKENS+=("${OP}<") ;;
+          '('*) TOKENS+=("$SUB_IN") ;;
+          ')'*) TOKENS+=("$SUB_OUT") ;;
+          '|'* | '&'*) TOKENS+=("$FORK") ;;
           *) TOKENS+=("$SEP") ;;
         esac ;;
       *) tok+="$c"; intok=1 ;;
@@ -167,10 +183,24 @@ tokenize_line() {
 #   CMD_ASSIGNS the VAR=value words that preceded it
 #   CMD_REDIRS  "op target" pairs, op one of > >> >& <
 #   CMD_CWD     the directory it runs in (after any earlier `cd` in the text)
+#   CMD_CWDS    every directory the text has been in so far, the start included
+#   CMD_UNSURE  1 once the text did something this parser does not follow exactly (any `(` or `)`,
+#               which also covers `case` patterns; a lone `|` or `&`; `cd -`; `pushd`; `if`, `while`
+#               and the like): CMD_CWD is then a guess, and a relative `cd` is resolved from every
+#               directory in CMD_CWDS. A sensor judging by directory checks them all.
+#   CMD_LOST    1 once those relative moves reach more than CMD_MAX_CWDS directories: the list is no
+#               longer complete (each move can double it), so a sensor must assume the worst.
+# Not followed: a `cd` that `&&` or `||` skips or that fails, one inside `eval` or a function, and
+# a path the shell would expand ($VAR, ~).
+CMD_MAX_CWDS=8
+CMD_LOST=0
+CMD_UNSURE=0
+CMD_CWDS=()
 for_each_command() {
   local cb="$1" text="$2" cwd="${3:-$PWD}" line heredoc="" strip_tabs=false
-  local -a words assigns redirs
+  local -a words assigns redirs toks
   local tok pending="" j
+  _seen_cwd "$cwd"
   while IFS= read -r line || [ -n "$line" ]; do
     if [ -n "$heredoc" ]; then
       local cmp="${line%$'\r'}"
@@ -179,10 +209,22 @@ for_each_command() {
       continue
     fi
     tokenize_line "$line"
-    TOKENS+=("$SEP")
+    toks=("${TOKENS[@]}" "$SEP") # own copy: a nested `bash -c` re-tokenizes into TOKENS
     words=() assigns=() redirs=()
-    for ((j = 0; j < ${#TOKENS[@]}; j++)); do
-      tok="${TOKENS[j]}"
+    for ((j = 0; j < ${#toks[@]}; j++)); do
+      tok="${toks[j]}"
+      case "$tok" in
+        "$SUB_IN" | "$SUB_OUT" | "$FORK")
+          if [ ${#words[@]} -gt 0 ] || [ ${#redirs[@]} -gt 0 ]; then
+            _dispatch_command "$cb"
+            cwd="$_NEXT_CWD"
+            _seen_cwd "$cwd"
+          fi
+          words=() assigns=() redirs=() pending=""
+          CMD_UNSURE=1 # a `)` may close a subshell, a `case` pattern or nothing; a pipeline side or
+          # a background job is its own process, so a `cd` there does not move this shell
+          continue ;;
+      esac
       if [ -n "$pending" ]; then
         case "$tok" in "$SEP" | "$OP"*) pending="" ;; *)
           if [ "$pending" = "<<" ] || [ "$pending" = "<<-" ]; then
@@ -200,6 +242,7 @@ for_each_command() {
           if [ ${#words[@]} -gt 0 ] || [ ${#redirs[@]} -gt 0 ]; then
             _dispatch_command "$cb"
             cwd="$_NEXT_CWD"
+            _seen_cwd "$cwd"
           fi
           words=() assigns=() redirs=() ;;
         "$OP"*) pending="${tok#"$OP"}" ;;
@@ -214,8 +257,25 @@ for_each_command() {
   done <<<"$text"
 }
 
+_seen_cwd() {
+  local d
+  for d in "${CMD_CWDS[@]}"; do [ "$d" = "$1" ] && return 0; done
+  CMD_CWDS+=("$1")
+}
+
+# Records where a relative move to $1 may lead: from every directory seen, since the current one is
+# a guess. (An absolute move leads to one place, which the caller records.)
+_seen_move() {
+  local d
+  is_absolute "$1" && return 0
+  for d in "${CMD_CWDS[@]}"; do
+    if [ ${#CMD_CWDS[@]} -ge "$CMD_MAX_CWDS" ]; then CMD_LOST=1; return 0; fi
+    _seen_cwd "$(canonical_path "$1" "$d")"
+  done
+}
+
 _dispatch_command() {
-  local cb="$1" k
+  local cb="$1" k run_cwd="$cwd"
   _NEXT_CWD="$cwd"
   # Strip wrappers that run the rest as the command.
   while [ ${#words[@]} -gt 0 ]; do
@@ -224,26 +284,41 @@ _dispatch_command() {
         words=("${words[@]:1}")
         while [ ${#words[@]} -gt 0 ]; do
           case "${words[0]}" in
-            -u | -C) words=("${words[@]:2}") ;;
+            -C | --chdir)
+              [ "$CMD_UNSURE" = 1 ] && _seen_move "${words[1]:-.}"
+              run_cwd="$(canonical_path "${words[1]:-.}" "$cwd")"
+              _seen_cwd "$run_cwd"
+              words=("${words[@]:2}") ;;
+            --chdir=*) words=(-C "${words[0]#*=}" "${words[@]:1}") ;;
+            -C*) words=(-C "${words[0]#-C}" "${words[@]:1}") ;;
+            -u) words=("${words[@]:2}") ;;
             -*) words=("${words[@]:1}") ;;
             *=*) assigns+=("${words[0]}"); words=("${words[@]:1}") ;;
             *) break ;;
           esac
         done ;;
-      sudo | command | time | nohup | exec | builtin) words=("${words[@]:1}") ;;
+      sudo | command | time | nohup | exec | builtin | -- | '{' | '!') words=("${words[@]:1}") ;;
+      if | elif | then | else | while | until | do) # what follows may not run
+        CMD_UNSURE=1
+        words=("${words[@]:1}") ;;
       *) break ;;
     esac
   done
   [ ${#words[@]} -gt 0 ] || [ ${#redirs[@]} -gt 0 ] || return 0
   case "${words[0]:-}" in
     cd | pushd)
-      local dest="${words[1]:-$HOME}"
-      [ "$dest" = "-" ] || _NEXT_CWD="$(canonical_path "$dest" "$cwd")"
+      k=1
+      case "${words[1]:-}" in -- | -[LP]) k=2 ;; esac
+      local dest="${words[k]:-$HOME}"
+      [ "${words[0]}" = pushd ] && CMD_UNSURE=1
+      if [ "$dest" = "-" ]; then CMD_UNSURE=1; return 0; fi
+      [ "$CMD_UNSURE" = 1 ] && _seen_move "$dest"
+      _NEXT_CWD="$(canonical_path "$dest" "$cwd")"
       return 0 ;;
     bash | sh | zsh | dash)
       for ((k = 1; k < ${#words[@]}; k++)); do
         if [ "${words[k]}" = "-c" ] && [ -n "${words[k + 1]:-}" ]; then
-          for_each_command "$cb" "${words[k + 1]}" "$cwd"
+          for_each_command "$cb" "${words[k + 1]}" "$run_cwd"
           _NEXT_CWD="$cwd" # a `cd` inside the child shell does not move this one
           return 0
         fi
@@ -256,7 +331,7 @@ _dispatch_command() {
   CMD_WORDS=("${words[@]}")
   CMD_ASSIGNS=("${assigns[@]}")
   CMD_REDIRS=("${redirs[@]}")
-  CMD_CWD="$cwd"
+  CMD_CWD="$run_cwd"
   "$cb"
 }
 
