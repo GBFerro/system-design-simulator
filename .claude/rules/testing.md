@@ -28,3 +28,6 @@ a token, a style, an argument), mutate the call site too: pass the wrong argumen
 place of the helper, or drop the call. What only shows on the canvas (SVG, canvas 2D, the minimap)
 needs an e2e that reads the computed style or what is drawn; a unit test does not render it. While the
 e2e suite is paused (`docs/testing.md`, "E2E"), do not run one: declare the mutation with that reason.
+
+A swap goes red only when the test data tells the two values apart. Give a different value to every
+pair the code could confuse: a node's label and its id, one node's start time and another's (#61).
