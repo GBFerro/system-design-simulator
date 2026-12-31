@@ -1,6 +1,6 @@
 # CAP e consistência sob falha
 
-**Status:** In progress
+**Status:** Delivered
 **Owner:** usuário (decisão) · agente (rascunho)
 **Date:** 2026-10-28
 
@@ -44,9 +44,9 @@ Sob uma falha de perda de réplicas, cada store de dados se comporta como a tecn
 interface TechReplicaSet {
   /** Cópias do conjunto (RF, instâncias, membros por shard). */
   replicas: number;
-  /** Cópias que precisam estar de pé para uma leitura ser atendida. */
+  /** Cópias que precisam estar em dia para uma leitura ser atendida. */
   readQuorum: number;
-  /** Cópias que precisam estar de pé para uma escrita ser atendida. */
+  /** Cópias que precisam estar em dia para uma escrita ser atendida. */
   writeQuorum: number;
   /** Uma leitura pode voltar de uma cópia atrasada mesmo com o conjunto inteiro. */
   eventualReads: boolean;
@@ -70,11 +70,11 @@ No MongoDB, `m` conta o primário e os secundários de um shard, e `⌊m/2⌋+1`
 
 `lostReplicas` é um `ModifierKind` novo, com valor = réplicas perdidas. A falha **"Replica loss"** (categoria `data`, alvo `node`) o constrói; `effectsAt` dobra pelo máximo, e `faultView`/`analyze`/tick leem o valor. Nada no tick conhece o id da falha: ele só sabe quantas réplicas sobraram. O `sql-db` primário continua com `db-primary-failure` (que já modela failover) e não é alvo de `replica-loss`; o nó `read-replica` participa com `readQuorum = 1` e `eventualReads = true`.
 
-**Regra de comportamento** (a mesma para tick e Analyze, em `core/tech.ts`). A perda é **ordenada e determinística**: as cópias primeiro, o primário por último — a queda do primário é assunto de `db-primary-failure`, que já modela o failover. `lost = min(intensidade, replicas − 1)`. Assim o mesmo grafo e a mesma falha dão sempre o mesmo resultado, e nenhum primário morre: o do MongoDB sobrevive, mas renuncia quando só enxerga a minoria.
+**Regra de comportamento** (a mesma para tick e Analyze, em `core/replica.ts`). A perda é **ordenada e determinística**: as cópias primeiro, o primário por último — a queda do primário é assunto de `db-primary-failure`, que já modela o failover. `lost = min(intensidade, replicas − 1)`. Assim o mesmo grafo e a mesma falha dão sempre o mesmo resultado, e nenhum primário morre: o do MongoDB sobrevive, mas renuncia quando só enxerga a minoria.
 
 - `survivors = replicas − lost`.
 - Escrita: se `survivors < writeQuorum`, a escrita falha para todo store (entra em `errorRate`/`drops`).
-- Leitura: se `survivors < readQuorum`, **recusa** (erro), seja o store rotulado CP ou AP — não há cópias de pé suficientes para quem atende a leitura, e é isso que `consistencyLevel = QUORUM/ALL`, `readConsistency = strong` (só o líder atende, e ele precisa do quórum do grupo) e `readPreference = primary` significam.
+- Leitura: se `survivors < readQuorum`, **recusa** (erro), seja o store rotulado CP ou AP — não há cópias em dia suficientes para quem atende a leitura, e é isso que `consistencyLevel = QUORUM/ALL`, `readConsistency = strong` (só o líder atende, e ele precisa do quórum do grupo) e `readPreference = primary` significam.
 - Leitura com `survivors ≥ readQuorum` e `eventualReads`: serve e conta stale na fração `lost / replicas`, porque a resposta pode vir de uma cópia que não recebeu o último write. Nó com `replicationLagMs` só conta stale quando o lag é > 0 (lag 0 = réplica em dia).
 - Leitura com `survivors ≥ readQuorum` e `!eventualReads`: fresca.
 - `Technology.cap` é só rótulo (CP, AP ou `none`, sem rótulo, onde o CAP não se aplica ou não classifica: LB, gateway, fila, pub/sub, Memcached e banco de primário único, como PostgreSQL e MySQL); quem decide o comportamento são `readQuorum`/`writeQuorum`/`eventualReads`, que saem dos params.
@@ -93,15 +93,16 @@ No MongoDB, `m` conta o primário e os secundários de um shard, e `⌊m/2⌋+1`
 - `src/engine/faults/types.ts`: `ModifierKind: "lostReplicas"` e `FaultType: "replica-loss"`.
 - `src/engine/faults/catalog.ts`: entrada nova, filtro de alvo e `build()`.
 - `src/engine/faults/effects.ts`: dobrar o modificador (sem quebrar o guard `never`).
-- `src/engine/core/{tech,faultView,tick}.ts`: aplicar `replicaSet` + réplicas perdidas; emitir `staleReadRps`.
+- `src/engine/core/{replica,tech,faultView,tick}.ts`: aplicar `replicaSet` + réplicas perdidas; emitir `staleReadRps`.
 - `src/engine/analyze.ts` e `src/engine/snapshot.ts`: o mesmo número no caminho do Analyze.
 - `src/engine/types.ts`: `staleReadRps` em `NodeRuntimeMetrics` e `NodeSteadyState`.
 - `src/components/panel/MetricsDisplay.tsx`: célula "Stale reads".
 - `src/components/canvas/NodeInsightCard.tsx`: reusa a célula.
 - `src/advisor/{types,load}.ts`: finding medido com a média do novo campo.
-- `src/store/advisorStore.ts`: média do campo novo no `recentLoad`.
+- `src/advisor/mitigation.ts`: dicas de `replica-loss` pela tecnologia do nó.
+- `src/store/advisorStore.ts`: média do campo novo na janela do `recentLoad` e as falhas ativas do `chaosStore`.
 - `docs/03-catalogo-de-componentes.md` e `docs/04-motor-de-simulacao.md`: regra e tabela.
-- Testes: `tests/unit/engine-chaos.test.ts`, `tests/unit/technologies.test.ts`, `tests/unit/metrics.test.ts`, `tests/unit/advisor.test.ts`, `tests/e2e/metrics.spec.ts`.
+- Testes: `tests/unit/engine-chaos.test.ts`, `tests/unit/technologies.test.ts`, `tests/unit/metrics.test.ts`, `tests/unit/load.stale.test.ts`, `tests/unit/advisorStore.stale.test.ts`, `tests/unit/mitigation.test.ts`, `tests/e2e/metrics.spec.ts`.
 
 ## Test plan
 
@@ -116,14 +117,14 @@ No MongoDB, `m` conta o primário e os secundários de um shard, e `⌊m/2⌋+1`
 | 7         | `engine-chaos.test.ts`: `analyzeUnderFault` vs 50 ticks, mesmo grafo/seed; heal zera                              | unit       |
 | 8         | `engine-golden.test.ts` passa sem diff na fixture; `metrics.test.ts` confirma ausência do campo em generic        | unit       |
 | 9         | `metrics.test.ts` (igualdade/estrutura) + `tests/e2e/metrics.spec.ts` (célula visível, nada no canvas persistido) | unit + e2e |
-| 10        | `advisor.test.ts`: finding `metrics`/`warning` com stale > 0 e nenhum com 0                                       | unit       |
+| 10        | `load.stale.test.ts`, `advisorStore.stale.test.ts`: finding `metrics`/`warning` com stale > 0 sob falha ativa     | unit       |
 | 11        | `engine-chaos.test.ts` + `engine-golden.test.ts`: falhas antigas inalteradas e golden verde                       | unit       |
 
 ## Slices
 
 1. **Tracer (um PR):** contrato `TechReplicaSet` + `lostReplicas`/`replica-loss` + Cassandra/Scylla + `staleReadRps` no Analyze, no tick e no painel, com os testes 1–3, 7–9. É o caminho mais fino que prova o desenho ponta a ponta.
 2. **Os demais stores (um PR):** DynamoDB, MongoDB, SQL/read-replica, Redis, OpenSearch, S3; testes 4–6; `cap` no picker.
-3. **Advisor e docs (um PR):** finding medido, média no `advisorStore`, docs 03/04 e teste 10.
+3. **Advisor e docs (um PR):** finding medido, média no `advisorStore`, dicas de mitigação por tecnologia, docs 03/04 e teste 10.
 
 ## Decisions (approved 2026-10-28)
 

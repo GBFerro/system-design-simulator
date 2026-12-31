@@ -970,20 +970,20 @@ describe("replica loss (CAP under a lost replica)", () => {
     const lost = r.modifiers.filter((m) => m.kind === "lostReplicas");
     expect(lost).toHaveLength(1);
     expect(lost[0]).toMatchObject({ targetIds: ["store"], value: 2, startT: 0 });
-    expect(r.notes[0]).toMatch(/2 of 3 replicas isolated/);
-    expect(r.notes[0]).toMatch(/1 still up/);
+    expect(r.notes[0]).toMatch(/2 of 3 replicas cut off from replication/);
+    expect(r.notes[0]).toMatch(/1 still in step/);
 
     // An in-range intensity passes through unchanged: the clamp is not eager.
     const one = compileFault(replicaLoss(1), 0, { graph: g, readRatio: 0.9 });
     expect(one.ok).toBe(true);
     if (!one.ok) return;
     expect(one.modifiers.find((m) => m.kind === "lostReplicas")?.value).toBe(1);
-    expect(one.notes[0]).toMatch(/1 of 3 replicas isolated/);
-    expect(one.notes[0]).toMatch(/2 still up/);
+    expect(one.notes[0]).toMatch(/1 of 3 replicas cut off from replication/);
+    expect(one.notes[0]).toMatch(/2 still in step/);
   });
 
-  it("the fault notes say how many replicas must be up: served stale, served fresh, refused", () => {
-    // The numbers are replicas that must be up, not replicas one request
+  it("the fault notes say how many replicas must be in step: served stale, fresh, refused", () => {
+    // The numbers are replicas that must be in step, not replicas one request
     // contacts (a MongoDB w:1 write or a DynamoDB strong read asks one node).
     const notes = (graph: SimGraph, lost: number) => {
       const r = compileFault(replicaLoss(lost), 0, { graph, readRatio: 0.9 });
@@ -991,19 +991,24 @@ describe("replica loss (CAP under a lost replica)", () => {
     };
     // Eventual DynamoDB: the two numbers differ, so they can't be swapped.
     expect(notes(techStore("nosql-db", { technology: "dynamodb" }), 1)).toEqual([
-      "1 of 3 replicas isolated; 2 still up. Replicas that must be up: 1 for reads, 2 for writes.",
+      "1 of 3 replicas cut off from replication; 2 still in step. Replicas that must be in step: 1 for reads, 2 for writes.",
       "Reads are served; 33% of them may come from a copy that missed the last write.",
       "Writes go through.",
     ]);
+    // Reads served and writes refused: each line follows its own quorum.
+    expect(notes(techStore("nosql-db", { technology: "dynamodb" }), 2).slice(1)).toEqual([
+      "Reads are served; 67% of them may come from a copy that missed the last write.",
+      "Writes are refused: not enough replicas are in step.",
+    ]);
     expect(notes(capStore("quorum"), 1)).toEqual([
-      "1 of 3 replicas isolated; 2 still up. Replicas that must be up: 2 for reads, 2 for writes.",
-      "Reads are served fresh: enough replicas are up.",
+      "1 of 3 replicas cut off from replication; 2 still in step. Replicas that must be in step: 2 for reads, 2 for writes.",
+      "Reads are served fresh: enough replicas are in step.",
       "Writes go through.",
     ]);
     expect(notes(capStore("quorum"), 2)).toEqual([
-      "2 of 3 replicas isolated; 1 still up. Replicas that must be up: 2 for reads, 2 for writes.",
-      "Reads are refused: not enough replicas are up.",
-      "Writes are refused: not enough replicas are up.",
+      "2 of 3 replicas cut off from replication; 1 still in step. Replicas that must be in step: 2 for reads, 2 for writes.",
+      "Reads are refused: not enough replicas are in step.",
+      "Writes are refused: not enough replicas are in step.",
     ]);
   });
 
@@ -1523,6 +1528,30 @@ describe("replica loss (CAP under a lost replica)", () => {
         label,
       ).toBeGreaterThan(0);
     }
+  });
+
+  it("the notes of a read replica agree with the engine: fresh at lag 0, stale with lag", () => {
+    const notes = (replicationLagMs: number) => {
+      const g = techStore("read-replica", {
+        technology: "postgres",
+        instances: 2,
+        replicationLagMs,
+      });
+      const r = compileFault(replicaLoss(1), 0, { graph: g, readRatio: 0.9 });
+      return r.ok ? r.notes : [];
+    };
+    const first =
+      "1 of 2 replicas cut off from replication; 1 still in step. Replicas that must be in step: 1 for reads, 1 for writes.";
+    expect(notes(0)).toEqual([
+      first,
+      "Reads are served fresh: replication lag is 0.",
+      "Writes go through.",
+    ]);
+    expect(notes(100)).toEqual([
+      first,
+      "Reads are served; 50% of them may come from a copy that missed the last write.",
+      "Writes go through.",
+    ]);
   });
 
   it("a read replica in sync (lag 0) is never stale in the live tick either, as in analyze", () => {

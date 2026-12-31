@@ -98,14 +98,13 @@ import {
   classesOf,
   edgeWriteShare,
   kafkaLimit,
-  replicaEffect,
-  replicationLagOf,
   techPathOf,
   techPercentileMs,
   type ConsumerLimit,
   type TechClassView,
   type TechFlowView,
 } from "./tech";
+import { replicaEffect, replicationLagOf } from "./replica";
 
 /** Synthetic requests per tick for end-to-end percentiles (Spec 04: 1000). */
 export const TICK_SAMPLES = 1000;

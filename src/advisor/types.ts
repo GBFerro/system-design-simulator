@@ -69,10 +69,20 @@ export interface AdvisorContext {
    * engine sees (TEC-42).
    */
   limits?: Readonly<Record<string, EngineLimit>>;
+  /** Mean stale reads since each node's replica loss, within that window (nodes that had any). */
+  staleReads?: Readonly<Record<string, StaleReads>>;
+  /** Label of the active fault isolating replicas, by target node id. */
+  isolating?: Readonly<Record<string, string>>;
   /** Share of user requests that are reads (the problem's, else the Client's). */
   readRatio: number;
   /** The last score, while it still describes this design. */
   score?: ScoreResult | null;
+}
+
+/** Reads that may miss the last write: req/s and their share of the served reads. */
+export interface StaleReads {
+  rps: number;
+  share: number;
 }
 
 /** A node's limiting resource as the engine reported it (mean utilization, newest kind). */
