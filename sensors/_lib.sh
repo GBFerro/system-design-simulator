@@ -7,6 +7,11 @@
 
 . "$(dirname "${BASH_SOURCE[0]}")/../scripts/lib.sh"
 
+# The checkout the session guards. FACTORY_ROOT comes from the hook's current directory, which
+# follows the session's `cd` and worktree entry; CLAUDE_PROJECT_DIR does not move.
+GUARDED_ROOT="$(git -C "${CLAUDE_PROJECT_DIR:-$FACTORY_ROOT}" rev-parse --show-toplevel 2>/dev/null)" ||
+  GUARDED_ROOT="$FACTORY_ROOT"
+
 FACTORY_PAYLOAD="$(cat)"
 
 # Pick a JSON parser that actually runs (on Windows `python3` can be a Store stub that fails).
@@ -82,7 +87,7 @@ canonical_path() {
   printf '%s' "$p"
 }
 
-# Exit 0 when the path is inside the guarded checkout ($FACTORY_ROOT) and not ignored there (a
+# Exit 0 when the path is inside the guarded checkout ($GUARDED_ROOT) and not ignored there (a
 # file the repo owns or would pick up). Another work tree is not this checkout: a linked worktree
 # (an audit's throwaway copy) or another repository passes. Prints nothing.
 # $2 = directory relative paths are resolved from.
@@ -93,7 +98,7 @@ repo_owned_path() {
   while [ -n "$dir" ] && [ ! -d "$dir" ]; do dir="${dir%/*}"; done
   top="$(git -C "${dir:-/}" rev-parse --show-toplevel 2>/dev/null)" || return 1
   top="$(canonical_path "$top")"
-  [ "$top" = "$(canonical_path "$FACTORY_ROOT")" ] || return 1
+  [ "$top" = "$(canonical_path "$GUARDED_ROOT")" ] || return 1
   case "$abs" in "$top"/*) rel="${abs#"$top"/}" ;; *) return 1 ;; esac
   case "$rel" in .git | .git/*) return 0 ;; esac
   git -C "$top" check-ignore -q --no-index -- "$rel" 2>/dev/null && return 1
@@ -178,10 +183,11 @@ tokenize_line() {
 #   CMD_CWD     the directory it runs in (after any earlier `cd` in the text)
 #   CMD_CWDS    every directory the text has been in so far, the start included
 #   CMD_UNSURE  1 once the text did something this parser does not follow exactly (any `(` or `)`,
-#               which also covers `case` patterns; a lone `|` or `&`; `cd -`; `pushd`): CMD_CWD is
-#               then a guess, and the real directory is one of CMD_CWDS. A sensor judging by
-#               directory checks them all. Not covered (as before this flag): a `cd` the parser
-#               never sees as a command, e.g. inside `{ … }`, after `then` or `!`, or `cd -- X`.
+#               which also covers `case` patterns; a lone `|` or `&`; `cd -`; `pushd`; `if`, `while`
+#               and the like): CMD_CWD is then a guess, and a relative `cd` is resolved from every
+#               directory in CMD_CWDS. A sensor judging by directory checks them all.
+# Not followed: a `cd` that `&&` or `||` skips or that fails, one inside `eval` or a function, and
+# a path the shell would expand ($VAR, ~).
 CMD_UNSURE=0
 CMD_CWDS=()
 for_each_command() {
@@ -251,8 +257,14 @@ _seen_cwd() {
   CMD_CWDS+=("$1")
 }
 
+# Records where a move to $1 may lead: from every directory seen, since the current one is a guess.
+_seen_move() {
+  local d
+  for d in "${CMD_CWDS[@]}"; do _seen_cwd "$(canonical_path "$1" "$d")"; done
+}
+
 _dispatch_command() {
-  local cb="$1" k
+  local cb="$1" k run_cwd="$cwd"
   _NEXT_CWD="$cwd"
   # Strip wrappers that run the rest as the command.
   while [ ${#words[@]} -gt 0 ]; do
@@ -261,28 +273,38 @@ _dispatch_command() {
         words=("${words[@]:1}")
         while [ ${#words[@]} -gt 0 ]; do
           case "${words[0]}" in
-            -u | -C) words=("${words[@]:2}") ;;
+            -C)
+              [ "$CMD_UNSURE" = 1 ] && _seen_move "${words[1]:-.}"
+              run_cwd="$(canonical_path "${words[1]:-.}" "$cwd")"
+              words=("${words[@]:2}") ;;
+            -u) words=("${words[@]:2}") ;;
             -*) words=("${words[@]:1}") ;;
             *=*) assigns+=("${words[0]}"); words=("${words[@]:1}") ;;
             *) break ;;
           esac
         done ;;
-      sudo | command | time | nohup | exec | builtin) words=("${words[@]:1}") ;;
+      sudo | command | time | nohup | exec | builtin | '{' | '!') words=("${words[@]:1}") ;;
+      if | elif | then | else | while | until | do) # what follows may not run
+        CMD_UNSURE=1
+        words=("${words[@]:1}") ;;
       *) break ;;
     esac
   done
   [ ${#words[@]} -gt 0 ] || [ ${#redirs[@]} -gt 0 ] || return 0
   case "${words[0]:-}" in
     cd | pushd)
-      local dest="${words[1]:-$HOME}"
+      k=1
+      case "${words[1]:-}" in -- | -[LP]) k=2 ;; esac
+      local dest="${words[k]:-$HOME}"
       [ "${words[0]}" = pushd ] && CMD_UNSURE=1
-      if [ "$dest" = "-" ]; then CMD_UNSURE=1; else _NEXT_CWD="$(canonical_path "$dest" "$cwd")"; fi
+      if [ "$dest" = "-" ]; then CMD_UNSURE=1; return 0; fi
+      [ "$CMD_UNSURE" = 1 ] && _seen_move "$dest"
+      _NEXT_CWD="$(canonical_path "$dest" "$cwd")"
       return 0 ;;
-    popd) return 0 ;; # only after a `pushd`, which already made the directory unsure
     bash | sh | zsh | dash)
       for ((k = 1; k < ${#words[@]}; k++)); do
         if [ "${words[k]}" = "-c" ] && [ -n "${words[k + 1]:-}" ]; then
-          for_each_command "$cb" "${words[k + 1]}" "$cwd"
+          for_each_command "$cb" "${words[k + 1]}" "$run_cwd"
           _NEXT_CWD="$cwd" # a `cd` inside the child shell does not move this one
           return 0
         fi
@@ -295,7 +317,7 @@ _dispatch_command() {
   CMD_WORDS=("${words[@]}")
   CMD_ASSIGNS=("${assigns[@]}")
   CMD_REDIRS=("${redirs[@]}")
-  CMD_CWD="$cwd"
+  CMD_CWD="$run_cwd"
   "$cb"
 }
 
