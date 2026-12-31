@@ -18,10 +18,11 @@ hits=()
 note() {
   local t="$1" from="$2" d
   case "$t" in '' | /dev/* | -) return ;; esac
-  if [ "$CMD_LOST" = 1 ]; then
-    case "$t" in /* | [A-Za-z]:*) ;; *) hits+=("$t (too many relative cd to follow; use absolute paths)"); return ;; esac
-  fi
-  if [ "$CMD_UNSURE" = 1 ]; then
+  if is_absolute "$t"; then
+    repo_owned_path "$t" && hits+=("$t")
+  elif [ "$CMD_LOST" = 1 ]; then
+    hits+=("$t (too many relative cd to follow; use absolute paths)")
+  elif [ "$CMD_UNSURE" = 1 ]; then
     for d in "${CMD_CWDS[@]}"; do repo_owned_path "$t" "$d" && { hits+=("$t"); return; }; done
   else
     repo_owned_path "$t" "$from" && hits+=("$t")

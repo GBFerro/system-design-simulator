@@ -93,7 +93,7 @@ judge() {
     case "${a[0]}" in
       -C)
         for k in "${!dirs[@]}"; do
-          case "${a[1]:-.}" in /* | [A-Za-z]:*) dirs[k]="${a[1]}" ;; *) dirs[k]="${dirs[k]}/${a[1]:-.}" ;; esac
+          if is_absolute "${a[1]:-.}"; then dirs[k]="${a[1]}"; else dirs[k]="${dirs[k]}/${a[1]:-.}"; fi
         done
         a=("${a[@]:2}") ;;
       -c | --git-dir | --work-tree | --namespace) a=("${a[@]:2}") ;;
@@ -158,7 +158,7 @@ judge() {
         local dest="${w##*:}"
         dest="${dest#+}"
         dest="${dest#refs/heads/}"
-        if [ "$dest" = HEAD ]; then on_protected && dest="$hit" || dest="$branch"; fi
+        [ "$dest" = HEAD ] && on_protected && explain "git push of HEAD from protected branch '$hit'."
         case "$dest" in *'*'*) explain "git push with a glob refspec ($w) can reach protected branches." ;; esac
         is_protected "$dest" && explain "git push to protected branch '$dest'."
       done

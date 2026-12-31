@@ -86,6 +86,9 @@ canonical_path() {
   printf '%s' "$p"
 }
 
+# Exit 0 for an absolute path, Unix or Windows form.
+is_absolute() { case "$1" in /* | [A-Za-z]:*) return 0 ;; *) return 1 ;; esac; }
+
 # Exit 0 when the path is inside the guarded checkout ($GUARDED_ROOT) and not ignored there (a
 # file the repo owns or would pick up). Another work tree is not this checkout: a linked worktree
 # (an audit's throwaway copy) or another repository passes. Prints nothing.
@@ -189,7 +192,7 @@ tokenize_line() {
 #               longer complete (each move can double it), so a sensor must assume the worst.
 # Not followed: a `cd` that `&&` or `||` skips or that fails, one inside `eval` or a function, and
 # a path the shell would expand ($VAR, ~).
-CMD_MAX_CWDS=16
+CMD_MAX_CWDS=8
 CMD_LOST=0
 CMD_UNSURE=0
 CMD_CWDS=()
@@ -264,7 +267,7 @@ _seen_cwd() {
 # a guess. (An absolute move leads to one place, which the caller records.)
 _seen_move() {
   local d
-  case "$1" in /* | [A-Za-z]:*) return 0 ;; esac
+  is_absolute "$1" && return 0
   for d in "${CMD_CWDS[@]}"; do
     if [ ${#CMD_CWDS[@]} -ge "$CMD_MAX_CWDS" ]; then CMD_LOST=1; return 0; fi
     _seen_cwd "$(canonical_path "$1" "$d")"
@@ -287,6 +290,7 @@ _dispatch_command() {
               _seen_cwd "$run_cwd"
               words=("${words[@]:2}") ;;
             --chdir=*) words=(-C "${words[0]#*=}" "${words[@]:1}") ;;
+            -C*) words=(-C "${words[0]#-C}" "${words[@]:1}") ;;
             -u) words=("${words[@]:2}") ;;
             -*) words=("${words[@]:1}") ;;
             *=*) assigns+=("${words[0]}"); words=("${words[@]:1}") ;;

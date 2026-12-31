@@ -133,6 +133,9 @@ expect 2 $s "GIT_DIR=<main> bash -c from a task tree" "$(bash_cmd "cd '$pt' && G
 expect 0 $s "GIT_DIR in a command that commits nothing" "$(bash_cmd "GIT_DIR='$rp/.git' git log")"
 expect 2 $s "env --chdir=<main> from a task tree" "$(bash_cmd "cd '$pt' && env --chdir='$rp' git commit -m x")"
 expect 2 $s "env --chdir <main> from a task tree" "$(bash_cmd "cd '$pt' && env --chdir '$rp' git commit -m x")"
+expect 2 $s "env -C<main> attached, from a task tree" "$(bash_cmd "cd '$pt' && env -C'$rp' git commit -m x")"
+expect 0 $s "git -C with a Unix-form absolute path" "$(bash_cmd "git -C '$sandbox/ptree' commit -m x")"
+expect 0 $s "a detour outside any repository, then switch -c" "$(bash_cmd "(cd '$(native "$sandbox")' && ls); git switch -c feat/y && git commit -m x")"
 expect 2 $s "pushd <main> from a task tree" "$(bash_cmd "cd '$pt' && git status && pushd '$rp' && git commit -m x")"
 expect 0 $s "cd - is not a directory named -" "$(bash_cmd 'cd - ; git checkout feat/wt && git commit -m x')"
 expect 2 $s "env -C <main> from a task tree" "$(bash_cmd "cd '$pt' && env -C '$rp' git commit -m x")"
@@ -208,9 +211,17 @@ expect 2 $s "relative cd after a pipeline" "$(bash_cmd 'cd src | true; cd ../mtr
 expect 2 $s "relative git -C after a subshell" "$(bash_cmd '(cd src && ls) && git -C ../mtree commit -m x')"
 expect 2 $s "relative env -C after a subshell" "$(bash_cmd '(cd src) && env -C ../mtree git commit -m x')"
 # Each relative cd can double the directories to judge: past the cap the sensor blocks, not guesses.
-expect 0 $s "four relative cd once unsure are followed" "$(bash_cmd '(true); cd a; cd b; cd c; cd d; git commit -m x')"
-expect 2 $s "five relative cd once unsure are too many" "$(bash_cmd '(true); cd a; cd b; cd c; cd d; cd e; git commit -m x')"
-expect 0 $s "any number of relative cd while exact" "$(bash_cmd 'cd a; cd b; cd c; cd d; cd e; cd f; git commit -m x')"
+expect 0 $s "three relative cd once unsure are followed" "$(bash_cmd '(true); cd a; cd b; cd c; git commit -m x')"
+expect 2 $s "four relative cd once unsure are too many" "$(bash_cmd '(true); cd a; cd b; cd c; cd d; git commit -m x')"
+expect 2 $s "push origin HEAD past the cap" "$(bash_cmd '(true); cd a; cd b; cd c; cd d; git push origin HEAD')"
+expect 0 $s "any number of relative cd while exact" "$(bash_cmd 'cd a; cd b; cd c; cd d; cd e; git commit -m x')"
+expect 0 $s "any number of env -C while exact" "$(bash_cmd 'env -C a true; env -C b true; env -C c true; env -C d true; env -C e true; git commit -m x')"
+# The cap bounds the work, not only the verdict: past it the list grows by one per move at most.
+seen="$(cd "$repo" && echo '{}' | bash -c '. "$1/_lib.sh"; cb() { :; }
+  for_each_command cb "$2"; echo ${#CMD_CWDS[@]}' _ "$here" '(true); cd a; cd b; cd c; cd d; cd e; cd f')"
+if [ "${seen:-99}" -le 14 ]; then pass=$((pass + 1)); else
+  fail=$((fail + 1)); echo "FAIL _lib.sh: six relative cd once unsure are bounded (want at most 14 directories, got $seen)"
+fi
 expect 2 $s "repeated git -C accumulates" "$(bash_cmd 'git -C ../mtree -C . commit -m x')"
 expect 2 $s "reset --hard once unsure, from a main tree met earlier" "$(bash_cmd "cd '$mt' && (cd '$rp') && git reset --hard HEAD")"
 expect 2 $s "bare push once unsure, from a main tree met earlier" "$(bash_cmd "cd '$mt' && (cd '$rp') && git push")"
@@ -322,11 +333,12 @@ expect 2 $s "command -- cd into the checkout, then >" "$(bash_cmd "cd '$out' && 
 expect 2 $s "relative env -C after a cd" "$(bash_cmd "cd '$out' && cd '$rp/src' && env -C .. tee README.md")"
 expect_in "$sandbox/plain" 2 $s "env -C into the checkout once unsure" "pushd . && env -C '$rp' tee README.md"
 expect 0 $s "sed -i on a file that only another directory has" "$(bash_cmd 'cd src && sed -i s/a/b/ README.md')"
-deep='(true); cd a; cd b; cd c; cd d'
-expect_in "$sandbox/plain" 0 $s "four relative cd once unsure are followed" "$deep; echo x > f"
+expect 2 $s "env -C<checkout> attached" "$(bash_cmd "cd '$out' && env -C'$rp' tee README.md")"
+deep='(true); cd a; cd b; cd c'
+expect_in "$sandbox/plain" 0 $s "three relative cd once unsure are followed" "$deep; echo x > f"
 expect_in "$sandbox/plain" 0 $s "an absolute cd does not count as one" "$deep; cd '$out'; echo x > f"
-expect_in "$sandbox/plain" 2 $s "five relative cd once unsure are too many" "$deep; cd e; echo x > f"
-expect_in "$sandbox/plain" 2 $s "five relative cd once unsure, sed -i" "$deep; cd e; sed -i s/a/b/ f"
+expect_in "$sandbox/plain" 2 $s "four relative cd once unsure are too many" "$deep; cd e; echo x > f"
+expect_in "$sandbox/plain" 2 $s "four relative cd once unsure, sed -i" "$deep; cd e; sed -i s/a/b/ f"
 expect_in "$sandbox/plain" 0 $s "an absolute path needs no directory" "$deep; cd e; echo x > '$out/f'"
 git -C "$repo" worktree remove --force "$sandbox/linked" 2>/dev/null
 
