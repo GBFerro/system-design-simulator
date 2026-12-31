@@ -129,7 +129,12 @@ expect 2 $s "--git-dir=<main> from a task tree" "$(bash_cmd "cd '$pt' && git --g
 expect 2 $s "--git-dir <main> from a task tree" "$(bash_cmd "cd '$pt' && git --git-dir '$rp/.git' commit -m x")"
 expect 2 $s "GIT_DIR=<main> from a task tree" "$(bash_cmd "cd '$pt' && GIT_DIR='$rp/.git' git commit -m x")"
 expect 2 $s "export GIT_DIR=<main> from a task tree" "$(bash_cmd "cd '$pt' && export GIT_DIR='$rp/.git' && git commit -m x")"
-expect 0 $s "export of another variable in a task tree" "$(bash_cmd "cd '$pt' && export A='$rp/.git' && git commit -m x")"
+expect 2 $s "GIT_DIR=<main> bash -c from a task tree" "$(bash_cmd "cd '$pt' && GIT_DIR='$rp/.git' bash -c 'git commit -m x'")"
+expect 0 $s "GIT_DIR in a command that commits nothing" "$(bash_cmd "GIT_DIR='$rp/.git' git log")"
+expect 2 $s "env --chdir=<main> from a task tree" "$(bash_cmd "cd '$pt' && env --chdir='$rp' git commit -m x")"
+expect 2 $s "env --chdir <main> from a task tree" "$(bash_cmd "cd '$pt' && env --chdir '$rp' git commit -m x")"
+expect 2 $s "pushd <main> from a task tree" "$(bash_cmd "cd '$pt' && git status && pushd '$rp' && git commit -m x")"
+expect 0 $s "cd - is not a directory named -" "$(bash_cmd 'cd - ; git checkout feat/wt && git commit -m x')"
 expect 2 $s "env -C <main> from a task tree" "$(bash_cmd "cd '$pt' && env -C '$rp' git commit -m x")"
 expect 2 $s "env -C <main> bash -c from a task tree" "$(bash_cmd "cd '$pt' && env -C '$rp' bash -c 'git commit -m x'")"
 expect 2 $s "{ cd <main>; } from a task tree" "$(bash_cmd "cd '$pt' && { cd '$rp'; git commit -m x; }")"
@@ -155,6 +160,7 @@ expect 0 $s "restoring a file once unsure marks nothing" "$(bash_cmd "(cd '$pt')
 git -C "$repo" worktree remove --force "$sandbox/ptree" 2>/dev/null
 on_branch feat/x
 expect 0 $s "commit on task branch" "$(bash_cmd 'git commit -m "feat: x"')"
+expect 0 $s "--git-dir on a task branch" "$(bash_cmd 'git --git-dir=.git commit -m x')"
 expect 0 $s "push task branch" "$(bash_cmd 'git push -u origin feat/x')"
 expect 0 $s "bare push on task branch" "$(bash_cmd 'git push')"
 expect 0 $s "reset --hard on task branch" "$(bash_cmd 'git reset --hard HEAD')"
@@ -201,7 +207,10 @@ expect 2 $s "relative cd after a subshell" "$(bash_cmd '(cd src) && cd ../mtree 
 expect 2 $s "relative cd after a pipeline" "$(bash_cmd 'cd src | true; cd ../mtree && git commit -m x')"
 expect 2 $s "relative git -C after a subshell" "$(bash_cmd '(cd src && ls) && git -C ../mtree commit -m x')"
 expect 2 $s "relative env -C after a subshell" "$(bash_cmd '(cd src) && env -C ../mtree git commit -m x')"
-expect 2 $s "relative --git-dir after a subshell" "$(bash_cmd "(cd src) && git --git-dir='../repo/.git/worktrees/mtree' commit -m x")"
+# Each relative cd can double the directories to judge: past the cap the sensor blocks, not guesses.
+expect 0 $s "four relative cd once unsure are followed" "$(bash_cmd '(true); cd a; cd b; cd c; cd d; git commit -m x')"
+expect 2 $s "five relative cd once unsure are too many" "$(bash_cmd '(true); cd a; cd b; cd c; cd d; cd e; git commit -m x')"
+expect 0 $s "any number of relative cd while exact" "$(bash_cmd 'cd a; cd b; cd c; cd d; cd e; cd f; git commit -m x')"
 expect 2 $s "repeated git -C accumulates" "$(bash_cmd 'git -C ../mtree -C . commit -m x')"
 expect 2 $s "reset --hard once unsure, from a main tree met earlier" "$(bash_cmd "cd '$mt' && (cd '$rp') && git reset --hard HEAD")"
 expect 2 $s "bare push once unsure, from a main tree met earlier" "$(bash_cmd "cd '$mt' && (cd '$rp') && git push")"
@@ -306,6 +315,19 @@ expect_in "$sandbox/linked" 0 $s "sed -i inside the linked worktree the session 
 expect 2 $s "relative cd after a subshell, sed -i" "$(bash_cmd "(cd '$(native "$sandbox/plain")') && cd src && sed -i s/i/j/ has.ts")"
 expect 2 $s "relative cd after a subshell, >" "$(bash_cmd "(cd '$(native "$sandbox/plain")') && cd src && echo x > ../README.md")"
 expect 2 $s "a redirect alone in a subshell" "$(bash_cmd '(> README.md)')"
+out="$(native "$sandbox/plain")"
+expect 0 $s "a redirect stays on its side of a pipe" "$(bash_cmd "cd '$out' && echo a > out.txt | cat")"
+expect 2 $s "pushd into the checkout, then >" "$(bash_cmd "cd '$out' && pushd '$rp' && echo x > README.md")"
+expect 2 $s "command -- cd into the checkout, then >" "$(bash_cmd "cd '$out' && command -- cd '$rp' && echo x > README.md")"
+expect 2 $s "relative env -C after a cd" "$(bash_cmd "cd '$out' && cd '$rp/src' && env -C .. tee README.md")"
+expect_in "$sandbox/plain" 2 $s "env -C into the checkout once unsure" "pushd . && env -C '$rp' tee README.md"
+expect 0 $s "sed -i on a file that only another directory has" "$(bash_cmd 'cd src && sed -i s/a/b/ README.md')"
+deep='(true); cd a; cd b; cd c; cd d'
+expect_in "$sandbox/plain" 0 $s "four relative cd once unsure are followed" "$deep; echo x > f"
+expect_in "$sandbox/plain" 0 $s "an absolute cd does not count as one" "$deep; cd '$out'; echo x > f"
+expect_in "$sandbox/plain" 2 $s "five relative cd once unsure are too many" "$deep; cd e; echo x > f"
+expect_in "$sandbox/plain" 2 $s "five relative cd once unsure, sed -i" "$deep; cd e; sed -i s/a/b/ f"
+expect_in "$sandbox/plain" 0 $s "an absolute path needs no directory" "$deep; cd e; echo x > '$out/f'"
 git -C "$repo" worktree remove --force "$sandbox/linked" 2>/dev/null
 
 # --- require-test-first

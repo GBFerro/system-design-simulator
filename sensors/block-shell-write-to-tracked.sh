@@ -14,10 +14,13 @@ start="${start:-$PWD}"
 hits=()
 
 # When the parser lost track of the directory (CMD_UNSURE), a relative path is judged from every
-# directory the command has been in: the real one is among them.
+# directory the command has been in. When even that list is incomplete (CMD_LOST), it blocks.
 note() {
   local t="$1" from="$2" d
   case "$t" in '' | /dev/* | -) return ;; esac
+  if [ "$CMD_LOST" = 1 ]; then
+    case "$t" in /* | [A-Za-z]:*) ;; *) hits+=("$t (too many relative cd to follow; use absolute paths)"); return ;; esac
+  fi
   if [ "$CMD_UNSURE" = 1 ]; then
     for d in "${CMD_CWDS[@]}"; do repo_owned_path "$t" "$d" && { hits+=("$t"); return; }; done
   else
@@ -30,6 +33,7 @@ note_existing() {
   local t="$1" from="$2" d
   if [ "$CMD_UNSURE" = 1 ]; then
     for d in "${CMD_CWDS[@]}"; do [ -e "$(canonical_path "$t" "$d")" ] && { note "$t" "$from"; return; }; done
+    [ "$CMD_LOST" = 1 ] && note "$t" "$from"
     return 0
   fi
   [ -e "$(canonical_path "$t" "$from")" ] || return 0

@@ -9,8 +9,7 @@
 
 # The checkout the session guards. FACTORY_ROOT comes from the hook's current directory, which
 # follows the session's `cd` and worktree entry; CLAUDE_PROJECT_DIR does not move.
-GUARDED_ROOT="$(git -C "${CLAUDE_PROJECT_DIR:-$FACTORY_ROOT}" rev-parse --show-toplevel 2>/dev/null)" ||
-  GUARDED_ROOT="$FACTORY_ROOT"
+GUARDED_ROOT="${CLAUDE_PROJECT_DIR:-$FACTORY_ROOT}"
 
 FACTORY_PAYLOAD="$(cat)"
 
@@ -186,8 +185,12 @@ tokenize_line() {
 #               which also covers `case` patterns; a lone `|` or `&`; `cd -`; `pushd`; `if`, `while`
 #               and the like): CMD_CWD is then a guess, and a relative `cd` is resolved from every
 #               directory in CMD_CWDS. A sensor judging by directory checks them all.
+#   CMD_LOST    1 once those relative moves reach more than CMD_MAX_CWDS directories: the list is no
+#               longer complete (each move can double it), so a sensor must assume the worst.
 # Not followed: a `cd` that `&&` or `||` skips or that fails, one inside `eval` or a function, and
 # a path the shell would expand ($VAR, ~).
+CMD_MAX_CWDS=16
+CMD_LOST=0
 CMD_UNSURE=0
 CMD_CWDS=()
 for_each_command() {
@@ -257,10 +260,15 @@ _seen_cwd() {
   CMD_CWDS+=("$1")
 }
 
-# Records where a move to $1 may lead: from every directory seen, since the current one is a guess.
+# Records where a relative move to $1 may lead: from every directory seen, since the current one is
+# a guess. (An absolute move leads to one place, which the caller records.)
 _seen_move() {
   local d
-  for d in "${CMD_CWDS[@]}"; do _seen_cwd "$(canonical_path "$1" "$d")"; done
+  case "$1" in /* | [A-Za-z]:*) return 0 ;; esac
+  for d in "${CMD_CWDS[@]}"; do
+    if [ ${#CMD_CWDS[@]} -ge "$CMD_MAX_CWDS" ]; then CMD_LOST=1; return 0; fi
+    _seen_cwd "$(canonical_path "$1" "$d")"
+  done
 }
 
 _dispatch_command() {
@@ -273,17 +281,19 @@ _dispatch_command() {
         words=("${words[@]:1}")
         while [ ${#words[@]} -gt 0 ]; do
           case "${words[0]}" in
-            -C)
+            -C | --chdir)
               [ "$CMD_UNSURE" = 1 ] && _seen_move "${words[1]:-.}"
               run_cwd="$(canonical_path "${words[1]:-.}" "$cwd")"
+              _seen_cwd "$run_cwd"
               words=("${words[@]:2}") ;;
+            --chdir=*) words=(-C "${words[0]#*=}" "${words[@]:1}") ;;
             -u) words=("${words[@]:2}") ;;
             -*) words=("${words[@]:1}") ;;
             *=*) assigns+=("${words[0]}"); words=("${words[@]:1}") ;;
             *) break ;;
           esac
         done ;;
-      sudo | command | time | nohup | exec | builtin | '{' | '!') words=("${words[@]:1}") ;;
+      sudo | command | time | nohup | exec | builtin | -- | '{' | '!') words=("${words[@]:1}") ;;
       if | elif | then | else | while | until | do) # what follows may not run
         CMD_UNSURE=1
         words=("${words[@]:1}") ;;

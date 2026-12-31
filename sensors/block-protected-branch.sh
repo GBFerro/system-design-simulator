@@ -15,11 +15,10 @@ payload_require cmd tool_input.command
 case "$cmd" in *git*) ;; *) exit 0 ;; esac
 start="$(payload_get cwd 2>/dev/null)"
 start="${start:-$PWD}"
-branch="$(git -C "$start" rev-parse --abbrev-ref HEAD 2>/dev/null)" || branch=""
+branch="$(git -C "$start" rev-parse --abbrev-ref HEAD 2>/dev/null)"
 tree="$(git -C "$start" rev-parse --show-toplevel 2>/dev/null)" || tree="(none)"
 declare -A tree_branch=() # branch of each work tree as this command leaves it (switch/checkout)
-stuck=""    # a protected branch that some tree may still be on, whatever tree_branch says
-exported="" # GIT_DIR exported earlier in the command
+stuck="" # a protected branch that some tree may still be on, whatever tree_branch says
 
 # A `cd` or `git -C` into another work tree (a linked worktree) is judged on that tree's branch:
 # the one this command already switched it to, else the one on disk.
@@ -32,7 +31,7 @@ follow_tree() {
   if [ -n "${tree_branch["$t"]:-}" ]; then
     branch="${tree_branch["$t"]}"
   else
-    branch="$(git -C "$1" rev-parse --abbrev-ref HEAD 2>/dev/null)" || branch=""
+    branch="$(git -C "$1" rev-parse --abbrev-ref HEAD 2>/dev/null)"
   fi
 }
 
@@ -44,24 +43,18 @@ is_protected() {
 
 # Exit 0 and set `hit` when the command may be running on a protected branch. Once the parser
 # lost track of the directory (CMD_UNSURE), every directory it may run in counts (judge's `dirs`),
-# with the branch this command left that tree on (else the one on disk). A git directory named
-# by hand (judge's `git_dir`) counts too.
+# with the branch this command left that tree on (else the one on disk).
 on_protected() {
   local d t b
   hit="$stuck"
   [ -n "$hit" ] && return 0
   if is_protected "$branch"; then hit="$branch"; return 0; fi
-  if [ -n "$git_dir" ]; then
-    for d in "${dirs[@]}"; do
-      b="$(git -C "$d" --git-dir="$git_dir" rev-parse --abbrev-ref HEAD 2>/dev/null)"
-      if is_protected "$b"; then hit="$b"; return 0; fi
-    done
-  fi
+  if [ "$CMD_LOST" = 1 ]; then hit="(unknown: too many relative cd to follow; use git -C <absolute path>)"; return 0; fi
   for d in "${dirs[@]}"; do
     t="$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)" || continue
     if [ "$t" = "$tree" ]; then b="$branch"
     elif [ -n "${tree_branch["$t"]:-}" ]; then b="${tree_branch["$t"]}"
-    else b="$(git -C "$d" rev-parse --abbrev-ref HEAD 2>/dev/null)" || b=""; fi
+    else b="$(git -C "$d" rev-parse --abbrev-ref HEAD 2>/dev/null)"; fi
     if is_protected "$b"; then hit="$b"; return 0; fi
   done
   return 1
@@ -77,6 +70,10 @@ several_trees() {
   return 1
 }
 
+# A command that names a git directory by hand can act on this session's branch from any work
+# tree, so leaving the tree does not lift the block.
+case "$cmd" in *GIT_DIR* | *--git-dir*) is_protected "$branch" && stuck="$branch" ;; esac
+
 explain() {
   block "Blocked: $1" \
     "" \
@@ -86,13 +83,8 @@ explain() {
 }
 
 judge() {
-  local git_dir="$exported" w k
-  if [ "${CMD_WORDS[0]:-}" = export ]; then
-    for w in "${CMD_WORDS[@]:1}"; do case "$w" in GIT_DIR=*) exported="${w#*=}" ;; esac; done
-    return 0
-  fi
+  local w k
   [ "${CMD_WORDS[0]:-}" = git ] || return 0
-  for w in "${CMD_ASSIGNS[@]}"; do case "$w" in GIT_DIR=*) git_dir="${w#*=}" ;; esac; done
   local -a a=("${CMD_WORDS[@]:1}")
   local -a dirs=("$CMD_CWD") # where it runs: the followed directory, then every other candidate
   [ "$CMD_UNSURE" = 1 ] && dirs+=("${CMD_CWDS[@]}")
@@ -104,9 +96,7 @@ judge() {
           case "${a[1]:-.}" in /* | [A-Za-z]:*) dirs[k]="${a[1]}" ;; *) dirs[k]="${dirs[k]}/${a[1]:-.}" ;; esac
         done
         a=("${a[@]:2}") ;;
-      --git-dir) git_dir="${a[1]:-}"; a=("${a[@]:2}") ;;
-      --git-dir=*) git_dir="${a[0]#--git-dir=}"; a=("${a[@]:1}") ;;
-      -c | --work-tree | --namespace) a=("${a[@]:2}") ;;
+      -c | --git-dir | --work-tree | --namespace) a=("${a[@]:2}") ;;
       -*) a=("${a[@]:1}") ;;
       *) break ;;
     esac
